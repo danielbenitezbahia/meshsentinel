@@ -65,8 +65,12 @@ def process_command(user_id, command, bbs_system):
             "3: Pronóstico por sector (Bahía Blanca, Viedma, etc.)\n"
             "4: Posibles corredores entre sectores\n"
             "5: Antigüedad del último dato\n"
-            "Datos de Tropocast.eu, modelo GDPS, se actualizan cada 6hs.\n"
-            "No son garantía de enlace, solo potencial del modelo.\n"
+            "ℹ️ FUENTE Y AVISO\n"
+            "Datos de Tropocast.eu (modelo GDPS):\n"
+            "https://tropocast.eu\n"
+            "Se actualizan cada 6hs. No son garantía de enlace,\n"
+            "solo potencial del modelo -- verificá siempre en la\n"
+            "fuente antes de dar algo por confirmado.\n"
             "'cd ..' volver"
         )
 

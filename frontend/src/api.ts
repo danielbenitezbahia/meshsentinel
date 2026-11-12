@@ -1,4 +1,4 @@
-import type { NodesResponse, NeighborsResponse, TreeResponse, GraphResponse, TrackDatesResponse, TrackNodesResponse, TrackPointsResponse, TracePathResponse, TrafficStats, TrafficEvolutionResponse, StatsNodesResponse, NodeDistanceResponse, NodeEventsResponse, ActivityHeatmapResponse, ActivityAlertsResponse, LocalitiesResponse, EnergyDayResponse, VisitRow, GameRow, ChannelUtilResponse, RoleStats, SmnPartidoGroup, SmnCortoPlazoResponse, EdesOutage, EdesScraperHealth, FirmsEvent, ActiveAnnouncement, PublicChannelMessage, TropocastLocation } from "./types";
+import type { NodesResponse, NeighborsResponse, TreeResponse, GraphResponse, TrackDatesResponse, TrackNodesResponse, TrackPointsResponse, TracePathResponse, TrafficStats, TrafficEvolutionResponse, StatsNodesResponse, NodeDistanceResponse, NodeEventsResponse, ActivityHeatmapResponse, ActivityAlertsResponse, LocalitiesResponse, EnergyDayResponse, VisitRow, GameRow, ChannelUtilResponse, RoleStats, SmnPartidoGroup, SmnCortoPlazoResponse, EdesOutage, EdesScraperHealth, FirmsEvent, ActiveAnnouncement, PublicChannelMessage, TropocastLocation, LiveEventsResponse, LiveReplayDatesResponse, LiveReplayDayResponse, LiveReplayEventsResponse, LiveHeatmapResponse } from "./types";
 
 export const API_BASE = "";
 
@@ -189,6 +189,46 @@ export async function fetchPublicChannel(): Promise<{ messages: PublicChannelMes
 
 export async function fetchTropocastForecast(): Promise<{ locations: TropocastLocation[] }> {
   const res = await fetch(`${API_BASE}/api/alerts/tropocast`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+// ─── Mapa en vivo (/mesh/live, experimental) ───────────────────────────────
+
+export async function fetchLiveEvents(sinceId = 0, limit = 200): Promise<LiveEventsResponse> {
+  const res = await fetch(`${API_BASE}/api/mesh/live/events?since_id=${sinceId}&limit=${limit}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+// Para arrancar el cursor de "En vivo" en el id más reciente sin traer
+// eventos -- ver /api/mesh/live/events/latest_id en api.py.
+export async function fetchLiveLatestId(): Promise<{ last_id: number }> {
+  const res = await fetch(`${API_BASE}/api/mesh/live/events/latest_id`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchLiveReplayDates(): Promise<LiveReplayDatesResponse> {
+  const res = await fetch(`${API_BASE}/api/mesh/live/replay/dates`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchLiveReplayDay(date: string): Promise<LiveReplayDayResponse> {
+  const res = await fetch(`${API_BASE}/api/mesh/live/replay/${date}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchLiveReplayEvents(date: string, cursor = 0, limit = 500): Promise<LiveReplayEventsResponse> {
+  const res = await fetch(`${API_BASE}/api/mesh/live/replay/${date}/events?cursor=${cursor}&limit=${limit}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchLiveHeatmap(windowMins = 60): Promise<LiveHeatmapResponse> {
+  const res = await fetch(`${API_BASE}/api/mesh/live/heatmap?window_mins=${windowMins}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }

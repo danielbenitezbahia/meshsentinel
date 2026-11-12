@@ -128,6 +128,41 @@ class TestParseFormatoNuevo(unittest.TestCase):
         self.assertEqual({r["locality"] for r in rows}, {"BAHIA BLANCA", "LAPRIDA"})
 
 
+class TestParseHorarioConMinutos(unittest.TestCase):
+    """EDES dejó de dar resultados otra vez entre el 2026-11-05 y el
+    2026-11-06 (0 filas, con day_blocks_found > 0 -- el mismo patrón de
+    la vez anterior). Esta vez el cambio fue el horario: antes siempre
+    hora en punto ("de 9 a 13hs"), ahora puede traer minutos en el inicio,
+    el final, o los dos ("de 8:30 a 13hs", "de 8:30 a 13:30hs"). HTML real
+    bajado el 2026-11-06. De paso, dos frases nuevas después del horario
+    ("afecta a la calle X", "afecta a la localidad de X") que
+    AFECTA_PREFIX_RE tampoco reconocía todavía."""
+
+    def test_horario_real_bahia_blanca_con_minutos(self):
+        html = """
+        <p><b>Viernes 6 de noviembre</b></p>
+        <ul>
+        <li><b>BAHIA BLANCA</b><br />&#8211; de 8:30 a 13hs, afecta a la calle Espeche 102-198<br />&#8211; de 8:30 a 13:30hs, afecta a la localidad de Cerri.</li>
+        </ul>
+        """
+        rows = edes_scraper.parse(html, reference=date(2026, 11, 6))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0]["time_start"], rows[0]["time_end"]), ("08:30", "13:00"))
+        self.assertEqual(rows[0]["streets"], "Espeche 102-198")
+        self.assertEqual((rows[1]["time_start"], rows[1]["time_end"]), ("08:30", "13:30"))
+        self.assertEqual(rows[1]["streets"], "Cerri.")
+        self.assertNotIn("afecta", rows[0]["streets"].lower())
+        self.assertNotIn("afecta", rows[1]["streets"].lower())
+
+    def test_hora_en_punto_sigue_funcionando_sin_minutos(self):
+        html = """
+        <p><b>Lunes 2 de noviembre</b></p>
+        <ul><li><b>LAPRIDA</b>&#8211; de 8 a 11hs, afecta a la zona de Las Hermanas</li></ul>
+        """
+        rows = edes_scraper.parse(html, reference=date(2026, 11, 2))
+        self.assertEqual((rows[0]["time_start"], rows[0]["time_end"]), ("08:00", "11:00"))
+
+
 class TestParseSintetico(unittest.TestCase):
     def test_sin_cortes_programados_devuelve_lista_vacia(self):
         html = "<html><body><p>No hay obras programadas por el momento.</p></body></html>"

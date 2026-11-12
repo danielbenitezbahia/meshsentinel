@@ -24,6 +24,7 @@ body, #root {
 }
 
 .tabbar {
+  position: relative; /* ancla el hint de scroll (ver .tabbar-scroll-hint) */
   height: 46px;
   flex-shrink: 0;
   background: #061524;
@@ -34,12 +35,146 @@ body, #root {
   padding: 0 16px;
 }
 
+/* Pista de "hay más pestañas scrolleando" -- ver Tabbar en App.tsx, solo
+   se monta cuando el propio tabbar mide que no entran todas. Degradé
+   hasta transparente (mismo color de fondo que .tabbar) para no tapar la
+   última pestaña visible de golpe, con una flechita pulsando encima.
+   pointer-events:none para no robarle el click a lo que haya debajo. */
+.tabbar-scroll-hint {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 36px;
+  background: linear-gradient(to right, transparent, #061524 65%);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 4px;
+  pointer-events: none;
+}
+
+.tabbar-scroll-hint-chevron {
+  color: #64b5f6;
+  font-size: 18px;
+  font-weight: 700;
+  animation: tabbar-scroll-hint-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes tabbar-scroll-hint-pulse {
+  0%, 100% { opacity: 0.35; transform: translateX(0); }
+  50% { opacity: 1; transform: translateX(3px); }
+}
+
 .tabbar-brand {
   font-size: 15px;
   font-weight: 700;
   color: #64b5f6;
   letter-spacing: 1px;
-  margin-right: 20px;
+  margin-right: 10px;
+}
+
+/* Botón de contacto (ℹ️) -- mismo lenguaje visual que .isolate-toggle-btn
+   (anillo pulsante vía box-shadow) para que "resalte bien" como se pidió,
+   en vez de una pestaña nueva en el tabbar (ver ContactInfo en App.tsx). */
+.tabbar-info-btn {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin-right: 16px;
+  border: none;
+  border-radius: 50%;
+  background: #ffa726;
+  color: #0a1929;
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(255, 167, 38, 0.5);
+  animation: isolate-toggle-pulse 1.8s ease-in-out infinite;
+  transition: transform 0.15s;
+}
+
+.tabbar-info-btn:hover {
+  transform: translateY(-1px) scale(1.08);
+}
+
+.contact-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  z-index: 2500;
+}
+
+.contact-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 2501;
+  width: 280px;
+  max-width: calc(100vw - 32px);
+  background: #0d2137;
+  border: 1px solid #1e3a5f;
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+}
+
+.contact-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid #1e3a5f;
+  font-weight: 700;
+  color: #64b5f6;
+  font-size: 13px;
+}
+
+.contact-modal-close {
+  background: none;
+  border: none;
+  color: #90a4ae;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.contact-modal-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.contact-modal-name {
+  font-weight: 700;
+  font-size: 14px;
+  color: #cfd8dc;
+  margin-bottom: 2px;
+}
+
+.contact-modal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #90a4ae;
+  font-size: 12px;
+  text-decoration: none;
+  padding: 6px 8px;
+  border-radius: 5px;
+  transition: background 0.15s, color 0.15s;
+}
+
+.contact-modal-row:hover {
+  background: #132a42;
+  color: #64b5f6;
+}
+
+.contact-modal-icon {
+  flex-shrink: 0;
 }
 
 .tab {
@@ -631,11 +766,14 @@ body, #root {
   margin-bottom: 4px;
 }
 
+/* Paleta del mapa real de tropocast.eu (ver HEAT_GRADIENT en
+   PropagationMap.tsx) -- violeta/azul débil, verde/amarillo moderado,
+   naranja/rojo fuerte, rosa muy fuerte. */
 .propagation-legend-bar {
   width: 130px;
   height: 8px;
   border-radius: 3px;
-  background: linear-gradient(to right, #ffeda0, #feb24c, #fd8d3c, #f03b20, #bd0026);
+  background: linear-gradient(to right, #5b21b6, #2563eb, #16a34a, #eab308, #f97316, #dc2626, #ec4899);
 }
 
 .propagation-legend-labels {
@@ -910,6 +1048,350 @@ body, #root {
   position: fixed;
 }
 
+/* ── Mapa en vivo (/mesh/live, experimental) ──────────────────────────── */
+.mesh-live-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.mesh-live-demo-banner {
+  flex-shrink: 0;
+  background: #2a1a0f;
+  border-bottom: 1px solid #f97316;
+  color: #ffcc80;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  padding: 6px 12px;
+}
+
+.mesh-live-topbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 10px 16px;
+  background: #061524;
+  border-bottom: 1px solid #1e3a5f;
+}
+
+.mesh-live-brand {
+  font-size: 14px;
+  font-weight: 700;
+  color: #64b5f6;
+  letter-spacing: 0.5px;
+}
+
+.mesh-live-brand-sub {
+  font-size: 10px;
+  font-weight: 400;
+  color: #546e7a;
+  letter-spacing: 0.3px;
+}
+
+.mesh-live-stats {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  color: #90a4ae;
+}
+
+.mesh-live-stats span {
+  white-space: nowrap;
+}
+
+.mesh-live-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+/* Versión en flujo normal (no position:fixed) del mismo look que
+   .btn-view-toggle -- vive adentro de .mesh-live-controls, así el propio
+   flexbox de la topbar se encarga de no superponerla con nada (selector de
+   heatmap, panel "Log de eventos" más abajo) en vez de calcular un offset
+   fijo a ciegas. */
+.mesh-live-switch-btn {
+  background: #42a5f5;
+  color: #0a1929;
+  border: none;
+  border-radius: 24px;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s;
+}
+
+.mesh-live-switch-btn:hover {
+  background: #64b5f6;
+}
+
+.mesh-live-controls select {
+  background: #0d2137;
+  color: #cfd8dc;
+  border: 1px solid #1e3a5f;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+.mesh-live-mode-toggle {
+  display: flex;
+  gap: 2px;
+  background: #0d2137;
+  border: 1px solid #1e3a5f;
+  border-radius: 6px;
+  padding: 2px;
+}
+
+.mesh-live-mode-toggle button {
+  background: none;
+  border: none;
+  color: #90a4ae;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.mesh-live-mode-toggle button.active {
+  background: #1565c0;
+  color: #e3f2fd;
+}
+
+.mesh-live-replay-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  background: #0a1929;
+  border-bottom: 1px solid #1e3a5f;
+  font-size: 12px;
+}
+
+.mesh-live-replay-bar select,
+.mesh-live-replay-bar button {
+  background: #0d2137;
+  color: #cfd8dc;
+  border: 1px solid #1e3a5f;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.mesh-live-replay-bar button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mesh-live-replay-bar input[type="range"] {
+  flex: 1;
+  accent-color: #64b5f6;
+}
+
+.mesh-live-replay-progress {
+  color: #546e7a;
+  white-space: nowrap;
+  min-width: 70px;
+  text-align: right;
+}
+
+.mesh-live-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 320px;
+  gap: 1px;
+  min-height: 0;
+  background: #1e3a5f;
+}
+
+.mesh-live-map-wrap {
+  background: #0a1929;
+  min-height: 0;
+}
+
+.mesh-live-log-wrap {
+  background: #0d2137;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.mesh-live-log {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mesh-live-log-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-bottom: 1px solid #132a42;
+  font-size: 11px;
+}
+
+.mesh-live-log-row:last-child {
+  border-bottom: none;
+}
+
+.mesh-live-log-icon {
+  flex-shrink: 0;
+}
+
+.mesh-live-log-hops {
+  flex-shrink: 0;
+  color: #546e7a;
+  min-width: 22px;
+}
+
+.mesh-live-log-node {
+  flex: 1;
+  min-width: 0;
+  color: #cfd8dc;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mesh-live-log-tier {
+  flex-shrink: 0;
+}
+
+.mesh-live-log-mqtt {
+  flex-shrink: 0;
+  font-size: 9px;
+  color: #ffb74d;
+  border: 1px solid #ffb74d;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+.mesh-live-log-time {
+  flex-shrink: 0;
+  color: #546e7a;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+/* Pulso de evento -- el punto central queda coloreado por SNR vía la
+   variable --pulse-color (mismo color que la línea de ese evento,
+   snrToColor() en mapVisuals.ts); la onda expansiva es .mesh-live-pulse-ring
+   (ver más abajo), siempre verde a propósito. */
+.mesh-live-pulse {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--pulse-color, #64b5f6);
+  box-shadow: 0 0 6px 1px var(--pulse-color, #64b5f6);
+  transform: translate(-50%, -50%);
+  position: relative;
+  animation: mesh-live-pulse-dot-anim 2.6s ease-out forwards;
+}
+
+@keyframes mesh-live-pulse-dot-anim {
+  0%, 60% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* Onda expansiva ("shockwave") -- verde fijo, NO el color por SNR del
+   punto: pedido explícito para que contraste con el heatmap (que ya cubre
+   azul/naranja/amarillo/rojo) en vez de mezclarse con él, igual que las
+   capturas de referencia. Un anillo con borde fino (no un halo difuso de
+   box-shadow) que crece y se desvanece.
+   OJO: se anima width/height, NO transform:scale() -- scale() también
+   escala el border-width (un borde de 2px a scale(9) se ve de ~18px), por
+   eso el anillo salía mucho más grueso de lo que parecía en el editor. */
+.mesh-live-pulse-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #39ff6a;
+  box-shadow: 0 0 5px 0 rgba(57, 255, 106, 0.6);
+  transform: translate(-50%, -50%);
+  animation: mesh-live-pulse-ring-anim 2.4s cubic-bezier(0.1, 0.6, 0.35, 1) forwards;
+}
+
+@keyframes mesh-live-pulse-ring-anim {
+  0%   { width: 14px; height: 14px; opacity: 0.95; }
+  100% { width: 130px; height: 130px; opacity: 0; }
+}
+
+/* Pulso en el nodo que REENVÍA un paquete ajeno (ver spawnRelayPulse en
+   MeshLiveMap.tsx) -- punto más grande con un anillo blanco fijo además
+   del propio, para distinguirlo a simple vista del pulso normal (que
+   marca el nodo que ORIGINÓ el paquete); su onda expansiva es más grande
+   y dura un toque más, para que un repetidor real destaque más que un
+   origen cualquiera. */
+.mesh-live-pulse-relay {
+  width: 14px;
+  height: 14px;
+  box-shadow: 0 0 0 2px #fff, 0 0 6px 1px var(--pulse-color, #64b5f6);
+}
+
+.mesh-live-pulse-relay .mesh-live-pulse-ring {
+  border-width: 2.5px;
+  animation-name: mesh-live-pulse-relay-ring-anim;
+  animation-duration: 2.7s;
+}
+
+@keyframes mesh-live-pulse-relay-ring-anim {
+  0%   { width: 14px; height: 14px; opacity: 1; }
+  100% { width: 170px; height: 170px; opacity: 0; }
+}
+
+/* Pulso del heartbeat (ver Heartbeat en MeshLiveMap.tsx) -- deliberadamente
+   sin anillo expansivo ni glow marcado, solo un puntito tenue que aparece y
+   se apaga despacio. No es tráfico real, es "este camino sigue vigente". */
+.mesh-live-heartbeat-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4fc3f7;
+  opacity: 0.5;
+  transform: translate(-50%, -50%);
+  animation: mesh-live-heartbeat-pulse-anim 3.2s ease-out forwards;
+}
+
+@keyframes mesh-live-heartbeat-pulse-anim {
+  0%   { opacity: 0.5; }
+  60%  { opacity: 0.35; }
+  100% { opacity: 0; }
+}
+
+/* Partícula que viaja a lo largo de la línea (el "paquete" moviéndose de un
+   nodo a otro) -- posición actualizada a mano en JS (spawnTravelingParticle
+   en MeshLiveMap.tsx), acá solo el look: un punto chico con glow constante,
+   sin animación de keyframes propia. */
+.mesh-live-particle {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--particle-color, #fff176);
+  box-shadow: 0 0 10px 3px var(--particle-color, #fff176), 0 0 3px 1px #fff;
+  transform: translate(-50%, -50%);
+}
+
 /* ── Node Panel ── */
 .node-panel {
   position: fixed;
@@ -922,6 +1404,14 @@ body, #root {
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
   font-size: 12px;
   z-index: 2000;
+}
+
+/* Variante para MeshLiveView -- el borde derecho ahí es el panel "Log de
+   eventos" (columna de ancho completo, ver .mesh-live-body), así que el
+   panel de detalle de nodo se abre del lado izquierdo en vez de superponerse. */
+.node-panel-left {
+  left: 20px;
+  right: auto;
 }
 
 .np-header {
@@ -1690,6 +2180,23 @@ body, #root {
   letter-spacing: 0.3px;
 }
 
+/* Atribución de fuente + disclaimer para datos extraídos de terceros (SMN,
+   EDES, Tropocast) -- ver AlertasView.tsx. Mismo tono visual que
+   .alert-label (caption chica, apagada) pero con el link resaltado. */
+.source-attribution {
+  font-size: 10px;
+  color: #546e7a;
+  letter-spacing: 0.3px;
+  line-height: 1.5;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #1e3a5f;
+}
+
+.source-attribution a {
+  color: #64b5f6;
+}
+
 .alert-card-critical {
   border-left-color: #ef4444;
 }
@@ -1943,6 +2450,21 @@ body, #root {
     bottom: 12px;
   }
 
+  /* Toggle Mapa clásico/En vivo (MeshRoute en App.tsx): el offset top/right
+     que calcula useFloatingTopRight para escritorio (pensado para quedar
+     debajo de la topbar+controles del mapa 2D/3D) no da una posición
+     confiable en pantallas chicas -- se fija arriba a la derecha, debajo
+     de la topbar compacta de arriba, con !important porque top/right
+     vienen como estilo inline (JS) y si no se pisan igual. Más chico
+     también, mismo criterio que el resto de los controles en mobile. */
+  .btn-view-toggle {
+    top: 92px !important;
+    right: 10px !important;
+    padding: 7px 12px;
+    font-size: 11px;
+    border-radius: 18px;
+  }
+
   /* ── Estadísticas ── */
   .stats-view { padding: 10px 10px 24px; gap: 12px; }
   .stats-cards { grid-template-columns: repeat(2, 1fr); gap: 8px; }
@@ -1961,6 +2483,14 @@ body, #root {
   .heatmap-name { width: 175px; min-width: 175px; }
   .alerts-panel { flex: none; margin-bottom: 0; }
   .localities-panel { flex: none; margin-bottom: 24px; }
+
+  /* ── Mapa en vivo ── */
+  .mesh-live-topbar { gap: 8px; padding: 8px 10px; }
+  .mesh-live-stats { gap: 8px; font-size: 11px; }
+  .mesh-live-controls { width: 100%; margin-left: 0; }
+  .mesh-live-replay-bar { flex-wrap: wrap; padding: 8px 10px; }
+  .mesh-live-replay-bar input[type="range"] { flex-basis: 100%; order: 10; }
+  .mesh-live-body { grid-template-columns: 1fr; grid-template-rows: 1fr 220px; }
 }
 
 .app-loading {

@@ -32,6 +32,45 @@ export function useFloatingTogglePosition(containerRef: RefObject<HTMLElement | 
   return pos;
 }
 
+/** Igual que useFloatingTogglePosition (esquina superior DERECHA, mismo
+ * cálculo de `right`), pero con el offset vertical a elección del caller en
+ * vez de fijo en 110 -- lo usa el toggle Mapa clásico/En vivo de /mesh
+ * (MeshRoute en App.tsx), que necesita una altura distinta según el modo:
+ * en "classic" el toggle interno 2D/3D ya usa +110 medido desde más abajo
+ * (después de la topbar propia de MeshView), así que ahí no hay choque;
+ * en "live" la topbar de MeshLiveView es más baja pero sus propios
+ * controles (selector de heatmap, En vivo/Replay) ya ocupan ese mismo
+ * borde derecho, y apenas termina esa topbar empieza el panel "Log de
+ * eventos" a todo lo alto -- no hay offset que garantice cero superposición
+ * ahí, se elige el que mejor cae debajo de una topbar de una sola fila. */
+export function useFloatingTopRight(containerRef: RefObject<HTMLElement | null>, topOffset: number) {
+  const [pos, setPos] = useState({ top: topOffset, right: 16 });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      setPos({
+        top: Math.round(rect.top + topOffset),
+        right: Math.round(window.innerWidth - rect.right + 16),
+      });
+    };
+
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    window.addEventListener("resize", update);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [containerRef, topOffset]);
+
+  return pos;
+}
+
 /** Posición (fixed, respecto al viewport) pegada a la esquina superior
  * IZQUIERDA del área del mapa -- usada por el toggle de tema día/noche en
  * Mesh3DView, donde la esquina superior derecha ya está ocupada por el

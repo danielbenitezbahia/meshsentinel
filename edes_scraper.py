@@ -63,14 +63,24 @@ LOCALITY_RE = re.compile(r"<(strong|b|em)>(.*?)</\1>", re.IGNORECASE | re.DOTALL
 TAG_RE = re.compile(r"<[^>]+>")
 # La frase despues del horario solía ser siempre "afecta al cuadrante
 # comprendido por las calles: X" -- ahora puede ser "afecta a la zona de
-# X", o no haber nada más que el horario. El horario es lo único que se
-# exige; el resto (si hay) se limpia en _extract_streets().
+# X", "afecta a la calle X", "afecta a la localidad de X", o no haber nada
+# más que el horario. El horario es lo único que se exige; el resto (si
+# hay) se limpia en _extract_streets().
+#
+# Los minutos del horario eran siempre en punto ("de 9 a 13hs") hasta que
+# EDES empezó a publicar también horarios con minutos ("de 8:30 a 13hs",
+# "de 8:30 a 13:30hs") -- encontrado 2026-11-06, la página dejó de dar
+# resultados de un día para el otro (0 filas extraídas) aunque
+# DAY_BLOCK_RE/LOCALITY_RE seguían matcheando bien, era solo esto.
 SEGMENT_RE = re.compile(
-    r"de\s+(\d{1,2})\s+a\s+(\d{1,2})\s*hs\.?,?\s*(.*)$",
+    r"de\s+(\d{1,2})(?::(\d{2}))?\s+a\s+(\d{1,2})(?::(\d{2}))?\s*hs\.?,?\s*(.*)$",
     re.IGNORECASE,
 )
 AFECTA_PREFIX_RE = re.compile(
-    r"^afecta\s+(?:al\s+cuadrante\s+comprendido\s+por\s+las\s+calles|a\s+la\s+zona\s+de)\s*:?\s*",
+    r"^afecta\s+(?:al\s+cuadrante\s+comprendido\s+por\s+las\s+calles"
+    r"|a\s+la\s+zona\s+de"
+    r"|a\s+la\s+calle"
+    r"|a\s+la\s+localidad\s+de)\s*:?\s*",
     re.IGNORECASE,
 )
 
@@ -151,9 +161,9 @@ def parse(raw_html: str, reference: Optional[date] = None) -> List[Dict]:
                 results.append({
                     "outage_date": outage_date.isoformat(),
                     "locality": locality,
-                    "time_start": f"{int(seg.group(1)):02d}:00",
-                    "time_end": f"{int(seg.group(2)):02d}:00",
-                    "streets": _extract_streets(seg.group(3)),
+                    "time_start": f"{int(seg.group(1)):02d}:{seg.group(2) or '00'}",
+                    "time_end": f"{int(seg.group(3)):02d}:{seg.group(4) or '00'}",
+                    "streets": _extract_streets(seg.group(5)),
                     "raw_line": piece_text,
                 })
 

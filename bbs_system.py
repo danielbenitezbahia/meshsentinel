@@ -284,6 +284,11 @@ class BBSSystem:
                     logger.info("Cleanup diario Tropocast completado: %s registros", deleted)
                 except Exception as exc:
                     logger.warning("Error en cleanup diario Tropocast: %s", exc)
+                try:
+                    deleted = traffic_stats.prune_live_events()
+                    logger.info("Cleanup diario mesh_live_events completado: %s registros", deleted)
+                except Exception as exc:
+                    logger.warning("Error en cleanup diario mesh_live_events: %s", exc)
 
         self.interface.on_tick = tick
 
@@ -1101,7 +1106,7 @@ class BBSSystem:
     def _send_smn_messages(self, messages: list):
         for idx, msg in enumerate(messages):
             for ch in (SMN_ALERTS_CHANNEL_INDEX, SMN_ALERTS_CHANNEL_INDEX_2):
-                self.interface.send_channel_message(msg, channel_index=ch, chunk_delay=5)
+                self.interface.send_channel_message(msg, channel_index=ch, chunk_delay=5, resend_first_chunk=True)
             if idx < len(messages) - 1:
                 time.sleep(SMN_BETWEEN_PARTIDOS_DELAY)
 
@@ -1271,7 +1276,7 @@ class BBSSystem:
                 try:
                     for idx, msg in enumerate(messages):
                         for ch in (SMN_ALERTS_CHANNEL_INDEX, SMN_ALERTS_CHANNEL_INDEX_2):
-                            self.interface.send_channel_message(msg, channel_index=ch, chunk_delay=5)
+                            self.interface.send_channel_message(msg, channel_index=ch, chunk_delay=5, resend_first_chunk=True)
                         if idx < len(messages) - 1:
                             time.sleep(SMN_BETWEEN_PARTIDOS_DELAY)
                     short_term_alert_scraper.mark_dispatched(conn, item["dc_date"], item["phenomenon"])

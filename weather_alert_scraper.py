@@ -1,8 +1,9 @@
 import re
 import sqlite3
 from datetime import datetime, date
-from urllib.request import urlopen
 import xml.etree.ElementTree as ET
+
+import smn_http
 
 
 FEED_URL = "https://ssl.smn.gob.ar/CAP/AR.php"
@@ -10,8 +11,7 @@ DB_PATH = "weather_alerts.sqlite"
 
 
 def fetch_xml(url: str) -> bytes:
-    with urlopen(url, timeout=30) as response:
-        return response.read()
+    return smn_http.fetch_xml(url)
 
 
 def extract_timestamp_from_link(link: str) -> str | None:

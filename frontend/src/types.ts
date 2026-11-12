@@ -2,6 +2,9 @@ export interface MeshNode {
   node_id: string;
   short_name: string | null;
   long_name: string | null;
+  // CLIENT, CLIENT_MUTE, ROUTER, etc. (ver /api/stats/roles) -- null hasta
+  // el primer barrido de NodeDB que lo resuelve (ver traffic_stats.update_node_role).
+  role?: string | null;
   last_seen_ts: number | null;
   last_seen_mins_ago: number | null;
   hops_from_bbs: number | null;
@@ -447,5 +450,97 @@ export interface TropocastLocation {
   fetched_at: number;
   data_status: string;
   frames: TropocastFrame[];
+}
+
+// ─── Mapa en vivo (/mesh/live, experimental) ───────────────────────────────
+
+// Nivel de evidencia de un evento: qué tan seguros estamos de la línea/pulso
+// que se dibuja a partir de él. Calculado del lado del servidor (api.py),
+// el frontend solo renderiza -- ver el plan en docs internas de la sesión.
+// "speculated" es el más débil de los que sí dibujan algo: conocimiento del
+// terreno a mano del operador (ver curated_relay_hints.py), no evidencia
+// automática de ningún tipo.
+export type EvidenceTier = "direct" | "known_route" | "neighbor" | "inferred" | "speculated" | "unknown";
+
+export interface LiveMeshEvent {
+  id: number;
+  ts: number;
+  node_id: string;
+  short_name: string | null;
+  long_name: string | null;
+  lat: number | null;
+  lon: number | null;
+  portnum: string;
+  channel_idx: number;
+  channel_name: string | null;
+  is_encrypted: boolean;
+  is_broadcast: boolean;
+  rx_snr: number | null;
+  rx_rssi: number | null;
+  hop_start: number | null;
+  hop_limit: number | null;
+  hops_consumed: number | null;
+  via_mqtt: boolean;
+  relay_node_id: string | null;
+  // Camino completo [BBS, relay1, ..., node_id] vía traceroute vigente
+  // (ver _batch_live_known_paths en api.py), solo cuando evidence_tier es
+  // "known_route" por esta vía -- null no implica "sin relay", relay_node_id
+  // puede seguir presente igual.
+  known_path: string[] | null;
+  // Candidato a relay sacado del grafo de vecinos (node_neighbors), NO del
+  // propio paquete -- solo presente cuando evidence_tier es "inferred"
+  // (un solo salto, sin relay_node_hint resuelto, pero el nodo tiene
+  // exactamente un vecino conocido). Ver _batch_live_inferred_relays en api.py.
+  inferred_relay_id: string | null;
+  // Relay de infraestructura conocido a mano por el operador (ver
+  // curated_relay_hints.py en el backend) -- explícitamente especulativo,
+  // solo presente cuando evidence_tier es "speculated" (ningún otro tier
+  // dio evidencia, ni siquiera el grafo de vecinos).
+  curated_relay_id: string | null;
+  evidence_tier: EvidenceTier;
+}
+
+export interface LiveEventsResponse {
+  events: LiveMeshEvent[];
+  last_id: number;
+  server_ts: number;
+}
+
+export interface LiveReplayDatesResponse {
+  dates: string[];
+}
+
+export interface LiveReplayDayNode {
+  node_id: string;
+  short_name: string | null;
+  long_name: string | null;
+  event_count: number;
+  first_ts: number;
+  last_ts: number;
+}
+
+export interface LiveReplayDayResponse {
+  date: string;
+  nodes: LiveReplayDayNode[];
+  event_count_total: number;
+}
+
+export interface LiveReplayEventsResponse {
+  events: LiveMeshEvent[];
+  next_cursor: number | null;
+}
+
+export interface LiveHeatmapPoint {
+  node_id: string;
+  lat: number;
+  lon: number;
+  weight: number;
+}
+
+export interface LiveHeatmapResponse {
+  window_mins: number;
+  points: LiveHeatmapPoint[];
+  max_weight: number;
+  generated_at: number;
 }
 

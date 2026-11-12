@@ -1182,6 +1182,31 @@ class Interface:
                     pkt_type = mp.WhichOneof("payload_variant")
                     ch_name  = self._channel_hash_to_name.get(channel_idx, "")
                     rx_snr   = float(mp.rx_snr) if mp.rx_snr else None
+
+                    # Campos extra para el mapa en vivo (/mesh/live, experimental)
+                    # -- todos viven en el MeshPacket crudo, igual que from/channel/
+                    # rx_snr de arriba, así que están disponibles pase lo que pase
+                    # con pkt_type (encrypted o no).
+                    hop_start_val = int(getattr(mp, "hop_start", 0) or 0) or None
+                    hop_limit_val = int(getattr(mp, "hop_limit", 0) or 0) or None
+                    hops_consumed_val = (
+                        hop_start_val - hop_limit_val
+                        if hop_start_val is not None and hop_limit_val is not None
+                        else None
+                    )
+                    to_num = int(getattr(mp, "to", 0) or 0)
+                    to_id_val = (
+                        "^all" if to_num == 0xFFFFFFFF
+                        else (f"!{to_num:08x}" if to_num else None)
+                    )
+                    is_broadcast_val = 1 if to_id_val == "^all" else 0
+                    packet_id_val = int(getattr(mp, "id", 0) or 0) or None
+                    relay_hint_val = getattr(mp, "relay_node", 0) or None
+                    if relay_hint_val is not None:
+                        relay_hint_val = f"{int(relay_hint_val):02x}"
+                    rx_rssi_val = float(mp.rx_rssi) if mp.rx_rssi else None
+                    via_mqtt_val = 1 if getattr(mp, "via_mqtt", False) else 0
+
                     if pkt_type == "encrypted":
                         portnum      = "ENCRYPTED"
                         is_encrypted = 1
@@ -1204,6 +1229,18 @@ class Interface:
                         is_encrypted = 0
                     traffic_stats.record_channel_packet(
                         channel_idx, from_id, portnum, 0, ch_name, is_encrypted, rx_snr
+                    )
+                    traffic_stats.record_live_event(
+                        channel_idx, from_id, portnum, ch_name, is_encrypted, rx_snr,
+                        rx_rssi=rx_rssi_val,
+                        hop_start=hop_start_val,
+                        hop_limit=hop_limit_val,
+                        hops_consumed=hops_consumed_val,
+                        to_id=to_id_val,
+                        is_broadcast=is_broadcast_val,
+                        relay_node_hint=relay_hint_val,
+                        packet_id=packet_id_val,
+                        via_mqtt=via_mqtt_val,
                     )
             except Exception:
                 logger.exception("Error in _hook_raw_packets")
@@ -1466,11 +1503,18 @@ class Interface:
             self.disconnect()
             logger.info("Interface stopped.")
 
-    def send_channel_message(self, message, channel_index=0, chunk_delay=0.2):
+    def send_channel_message(self, message, channel_index=0, chunk_delay=0.2, resend_first_chunk=False):
         """
         Send a broadcast text message on a specific Meshtastic channel.
         Returns True only if every chunk was handed to the Meshtastic SDK.
         Existing callers may ignore the return value.
+
+        resend_first_chunk: cuando el mensaje no entra en un solo paquete
+        LoRa, reenvia el primer chunk una vez mas al final. Se usa solo para
+        avisos SMN -- el primer chunk tiene lo critico (fenomeno/hora/
+        partidos) y estos broadcasts van con wantAck=False (no hay ACK/
+        retry posible para destinationId="^all"), asi que perder justo ese
+        paquete en el aire deja al usuario sin la info que importa.
         """
         if not self.interface:
             logger.warning("Cannot send channel message: Meshtastic interface is disconnected")
@@ -1492,6 +1536,19 @@ class Interface:
                 )
                 if i < len(chunks):
                     time.sleep(chunk_delay)
+
+            if resend_first_chunk and len(chunks) > 1:
+                time.sleep(chunk_delay)
+                self.interface.sendText(
+                    chunks[0],
+                    destinationId="^all",
+                    wantAck=False,
+                    channelIndex=channel_index,
+                )
+                logger.info(
+                    "Resent chunk 1/%s on channelIndex=%s for redundancy: %r",
+                    len(chunks), channel_index, chunks[0]
+                )
             return True
 
         except Exception as e:

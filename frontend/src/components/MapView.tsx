@@ -45,6 +45,13 @@ function makeLabelIcon(node: MeshNode, selected: boolean): L.DivIcon {
   return L.divIcon({ className: "", html, iconSize: [0, 0], iconAnchor: [0, 0] });
 }
 
+// Zoom al centrar un nodo elegido del listado lateral -- "pocas cuadras",
+// que quede univocamente distinguible del resto (pedido explícito). No se
+// respeta el zoom que ya tenía el mapa: si estaba más lejos, se acerca; si
+// ya estaba más cerca que esto, igual queda en este nivel (consistente
+// siempre al elegir un nodo, no "lo que haya quedado antes").
+const SIDEBAR_SELECT_ZOOM = 16;
+
 export default function MapView({ nodes, edges, selectedId, onSelectNode }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -168,7 +175,11 @@ export default function MapView({ nodes, edges, selectedId, onSelectNode }: Prop
     if (selectedId && mapRef.current) {
       const node = nodeMap.get(selectedId);
       if (node?.lat != null && node?.lon != null) {
-        mapRef.current.flyTo([node.lat, node.lon], mapRef.current.getZoom(), { duration: 0.6 });
+        // Nunca aleja -- si ya estaba más cerca que SIDEBAR_SELECT_ZOOM (ej.
+        // clickeando un marcador en vez del listado), se mantiene así en vez
+        // de alejar de golpe.
+        const zoom = Math.max(mapRef.current.getZoom(), SIDEBAR_SELECT_ZOOM);
+        mapRef.current.flyTo([node.lat, node.lon], zoom, { duration: 0.6 });
       }
     }
   }, [selectedId, nodes]);

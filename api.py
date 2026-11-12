@@ -22,6 +22,7 @@ from flask import Flask, jsonify, abort, request, send_from_directory
 from flask_cors import CORS
 
 import announcement
+import curated_relay_hints
 import edes_scraper
 import firms_service
 import short_term_alert_scraper
@@ -297,7 +298,7 @@ def get_graph():
     # vacío entero en horarios de poco tráfico (madrugada) aunque los nodos sí
     # existieran, solo que con last_seen > 2hs.
     nodes = _q("""
-        SELECT ns.node_id, ns.short_name, ns.long_name,
+        SELECT ns.node_id, ns.short_name, ns.long_name, ns.role,
                ns.last_seen_ts, ns.hops_from_bbs, ns.snr_from_bbs,
                ns.packets_total, ns.errors_total,
                ns.lat, ns.lon, ns.altitude, ns.position_ts, ns.altitude_override,
@@ -426,6 +427,345 @@ def get_tree(node_id_or_name):
         "root":             node_id,
         "graph_freshness":  _freshness(),
         "tree":             tree_data,
+    })
+
+
+# ── Mapa en vivo (/mesh/live, experimental) ─────────────────────────────
+# Lee mesh_live_events (traffic_stats.py), que interface.py escribe desde el
+# mismo hook que ya alimenta channel_activity -- acá solo se lee, nunca se
+# escribe. Sin link en la tabbar a propósito (ver el plan de /mesh/live).
+
+LIVE_EVENTS_MAX_LIMIT = 500
+LIVE_REPLAY_PAGE_MAX = 1000
+
+# Ventana de vigencia para reusar un traceroute_paths ya existente como
+# evidencia de ruta completa para un evento en vivo. No es un límite de
+# protocolo (Meshtastic no ofrece "ruta completa" de ningún paquete común,
+# ver investigación del 2026-11-03) sino una decisión de cuánto confiar en
+# un traceroute viejo: la infraestructura fija (repetidores) casi no
+# cambia de camino.
+#
+# Antes estaba en 6hs, calculado a partir de ORPHAN_TRACEROUTE_COOLDOWN
+# (4hs, el mínimo entre re-trazados por gap-filling en interface.py) -- ese
+# cooldown es un PISO, no una garantía de que se re-traza cada 4hs. Datos
+# reales (nodos de Viedma, 2026-11-06): los re-trazados reales están
+# separados por 11 a 80hs, bastante más que 6 -- con esa ventana, para la
+# mayoría de los paquetes de esos nodos NO había ningún traceroute vigente
+# en absoluto, cayendo a la línea recta origen->último salto (ver
+# evidence_tier "neighbor" sin known_path) en vez de mostrar el camino real
+# por los repetidores intermedios. 24hs es un balance: sigue sin ser
+# "siempre" (un cambio real de topología en ese lapso no se reflejaría),
+# pero cubre la cadencia real observada para nodos de infra fijos.
+LIVE_TRACEROUTE_MAX_AGE_SECONDS = 24 * 3600
+
+
+def _resolve_live_relay_node(relay_node_hint) -> str | None:
+    if not relay_node_hint:
+        return None
+    try:
+        return traffic_stats.resolve_relay_node(int(relay_node_hint, 16))
+    except (TypeError, ValueError):
+        return None
+
+
+def _batch_live_known_paths(node_ids: set) -> dict:
+    """Último traceroute_paths por node_id, para TODOS los node_ids de una
+    tanda de eventos en una sola query -- no una por evento, porque
+    /mesh/live/events y /mesh/live/replay/.../events sirven hasta 500-1000
+    filas por request (Pi 3B+). GROUP BY target con MAX(ts) le devuelve a
+    SQLite el path de la MISMA fila que tiene ese máximo (comportamiento
+    documentado de SQLite para una columna "suelta" junto a un solo
+    min()/max() en la consulta), así que no hace falta una subquery."""
+    if not node_ids:
+        return {}
+    placeholders = ",".join("?" for _ in node_ids)
+    rows = _q(
+        f"SELECT target, path, MAX(ts) AS ts FROM traceroute_paths "
+        f"WHERE target IN ({placeholders}) GROUP BY target",
+        tuple(node_ids),
+    )
+    result = {}
+    for r in rows:
+        try:
+            path = json.loads(r["path"])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(path, list) and len(path) >= 2:
+            result[r["target"]] = (path, r["ts"])
+    return result
+
+
+def _batch_live_inferred_relays(node_ids: set) -> dict:
+    """Para nodos con EXACTAMENTE un vecino conocido en node_neighbors
+    (arista tratada como no dirigida, mismo criterio que
+    traffic_stats._reachable_from), ese único vecino es el candidato
+    "inferred" para el único salto que separó a ese origen del BBS -- no es
+    el relay que el propio paquete reportó (no hay relay_node_hint
+    resuelto, si lo hubiera ya sería known_route/neighbor), es una
+    inferencia a partir del grafo real de NEIGHBORINFO. Con 2+ vecinos no
+    hay forma de saber cuál usó ESTE paquete -- no se infiere nada,
+    ambigüedad real no se resuelve adivinando (mismo criterio que
+    resolve_relay_node)."""
+    if not node_ids:
+        return {}
+    placeholders = ",".join("?" for _ in node_ids)
+    rows = _q(
+        f"SELECT reporter AS node_id, neighbor AS peer FROM node_neighbors WHERE reporter IN ({placeholders})"
+        f" UNION "
+        f"SELECT neighbor AS node_id, reporter AS peer FROM node_neighbors WHERE neighbor IN ({placeholders})",
+        tuple(node_ids) + tuple(node_ids),
+    )
+    peers_by_node: dict = {}
+    for r in rows:
+        peers_by_node.setdefault(r["node_id"], set()).add(r["peer"])
+    return {nid: next(iter(peers)) for nid, peers in peers_by_node.items() if len(peers) == 1}
+
+
+def _live_evidence_tier(hops_consumed, relay_node_id: str | None) -> str:
+    """Nunca se "inventa" una ruta -- ver la tabla de niveles de evidencia
+    del plan de /mesh/live. "inferred" (grafo de vecinos, un solo candidato
+    inequívoco) se resuelve aparte, en _format_live_event, solo cuando esta
+    función ya devolvió "unknown" para hops_consumed == 1.
+
+    hops_consumed == 1 con relay_node_id resuelto: el propio paquete trae
+    quién hizo ESE único salto (mp.relay_node) -- origen->relay->BBS es el
+    camino completo, evidencia directa, va como "known_route".
+
+    hops_consumed > 1 con relay_node_id resuelto: ese mismo campo solo dice
+    quién hizo el ÚLTIMO salto antes de llegar al BBS, no los saltos
+    anteriores -- el camino real tiene más nodos que no conocemos. Se marca
+    "neighbor" (evidencia parcial: sabemos de ESE tramo, no de la ruta
+    entera) en vez de "known_route" para no dar a entender que conocemos
+    el camino completo.
+
+    Antes esto además exigía confirmar la pareja (origen, relay) en
+    node_neighbors (vecinos reportados por NEIGHBORINFO) -- de más: el
+    campo relay_node del paquete YA es evidencia directa de ese salto, no
+    hace falta una segunda fuente independiente para confiar en él. Esa
+    exigencia de más era la razón por la que un repetidor real (ver caso
+    Nodo Estomba) no mostraba su actividad de reenvío."""
+    if hops_consumed == 0:
+        return "direct"
+    if hops_consumed is not None and hops_consumed > 0 and relay_node_id is not None:
+        return "known_route" if hops_consumed == 1 else "neighbor"
+    return "unknown"
+
+
+def _format_live_event(row: dict, known_paths: dict, inferred_relays: dict) -> dict:
+    hops_consumed = row.get("hops_consumed")
+    relay_node_id = _resolve_live_relay_node(row.get("relay_node_hint"))
+
+    # Con ruteo por inundación, el mismo nodo puede llegar al BBS por
+    # caminos de distinto largo en paquetes distintos -- el traceroute
+    # guardado es UN camino posible, no necesariamente el de ESTE paquete
+    # puntual. hop_count_matches dice si coincide exacto.
+    known_path = None
+    hop_count_matches = False
+    if hops_consumed is not None and hops_consumed > 0:
+        entry = known_paths.get(row["node_id"])
+        if entry is not None:
+            path, path_ts = entry
+            if row["ts"] - path_ts <= LIVE_TRACEROUTE_MAX_AGE_SECONDS:
+                known_path = path
+                hop_count_matches = len(path) - 1 == hops_consumed
+
+    if known_path is not None and hop_count_matches:
+        tier = "known_route"
+    elif hops_consumed == 1 and relay_node_id is not None:
+        # Evidencia simple y fuerte -- el propio paquete dice quién hizo el
+        # único salto -- gana aunque haya un traceroute cacheado de otro
+        # largo, no tiene sentido preferir un dato viejo y desajustado por
+        # sobre esto. Se descarta el known_path desparejado para no
+        # mezclar un camino más largo con esta evidencia de un solo salto.
+        known_path = None
+        tier = "known_route"
+    elif known_path is not None and hops_consumed is not None and hops_consumed > 1:
+        # El traceroute guardado no es necesariamente LA ruta de este
+        # paquete puntual, pero es geografía real de este mismo nodo (no
+        # inventada) y mucho más creíble que una línea recta origen->último
+        # salto confirmado -- caso real: nodos de Viedma, cuyo último salto
+        # SIEMPRE resuelve a Estomba (relay_node_hint), pero jamás tienen
+        # línea directa hasta ahí, van por Monte Hermoso/PAT1/etc. Se
+        # muestra el camino completo igual, pero con la confianza bajada a
+        # "neighbor" en vez de "known_route".
+        tier = "neighbor"
+    else:
+        tier = _live_evidence_tier(hops_consumed, relay_node_id)
+    # Sin relay_node_hint resuelto ni traceroute vigente: último recurso,
+    # solo para el caso de un único salto (origen->relay->BBS sería el
+    # camino COMPLETO, no un tramo parcial) y solo si el grafo de vecinos
+    # no deja dudas de cuál fue ese relay -- ver _batch_live_inferred_relays.
+    inferred_relay_id = None
+    if tier == "unknown" and hops_consumed == 1:
+        inferred_relay_id = inferred_relays.get(row["node_id"])
+        if inferred_relay_id is not None:
+            tier = "inferred"
+    # Último, último recurso: conocimiento del terreno a mano del operador
+    # (ver curated_relay_hints.py), explícitamente especulativo -- ni
+    # siquiera el grafo de vecinos dio un candidato acá. A diferencia de
+    # todos los tiers de arriba, NO se extiende hasta el BBS (ver
+    # tierLineStyle("speculated") en MeshLiveMap.tsx): solo afirma "entra
+    # por acá", no "este es el camino completo". Aplica para cualquier
+    # cantidad de saltos, no solo 1 -- es una pista de topología general,
+    # no la reconstrucción de la ruta de este paquete puntual.
+    curated_relay_id = None
+    if tier == "unknown" and hops_consumed is not None and hops_consumed > 0:
+        curated_relay_id = curated_relay_hints.CURATED_RELAY_HINTS.get(row["node_id"])
+        if curated_relay_id is not None:
+            tier = "speculated"
+    return {
+        "id": row["id"],
+        "ts": row["ts"],
+        "node_id": row["node_id"],
+        "short_name": row.get("short_name"),
+        "long_name": row.get("long_name"),
+        "lat": row.get("lat"),
+        "lon": row.get("lon"),
+        "portnum": row["portnum"],
+        "channel_idx": row["channel_idx"],
+        "channel_name": row.get("channel_name"),
+        "is_encrypted": bool(row["is_encrypted"]),
+        "is_broadcast": bool(row["is_broadcast"]),
+        "rx_snr": row.get("rx_snr"),
+        "rx_rssi": row.get("rx_rssi"),
+        "hop_start": row.get("hop_start"),
+        "hop_limit": row.get("hop_limit"),
+        "hops_consumed": hops_consumed,
+        "via_mqtt": bool(row["via_mqtt"]),
+        "relay_node_id": relay_node_id,
+        # Camino completo [BBS, relay1, ..., node_id] vía traceroute, solo
+        # cuando hay uno vigente (ver _batch_live_known_paths) -- None no
+        # significa "sin relay", significa "no se conoce el camino entero",
+        # el frontend sigue teniendo relay_node_id para su propia aproximación.
+        "known_path": known_path,
+        # Candidato a relay sacado del grafo de vecinos (node_neighbors),
+        # NO del propio paquete -- ver evidence_tier == "inferred" arriba.
+        # Sigue siendo None para cualquier otro tier, incluido "unknown"
+        # cuando ni siquiera el grafo de vecinos da un candidato único.
+        "inferred_relay_id": inferred_relay_id,
+        # Relay de infraestructura conocido a mano por el operador (ver
+        # curated_relay_hints.py) -- explícitamente especulativo, el nivel
+        # más débil de todos los que sí dibujan algo. None para cualquier
+        # otro tier.
+        "curated_relay_id": curated_relay_id,
+        "evidence_tier": tier,
+    }
+
+
+def _format_live_events(rows: list) -> list:
+    multi_hop_ids = {r["node_id"] for r in rows if (r.get("hops_consumed") or 0) > 0}
+    known_paths = _batch_live_known_paths(multi_hop_ids)
+    # El candidato "inferred" solo aplica a paquetes de 1 solo salto sin
+    # relay_node_hint resuelto -- acotar la query de vecinos a esos nodos
+    # nomás (no a multi_hop_ids entero) para no pedir vecinos de nodos que
+    # ya tienen mejor evidencia o que no la van a usar igual.
+    inferred_candidate_ids = {
+        r["node_id"] for r in rows
+        if r.get("hops_consumed") == 1 and not _resolve_live_relay_node(r.get("relay_node_hint"))
+    }
+    inferred_relays = _batch_live_inferred_relays(inferred_candidate_ids)
+    return [_format_live_event(r, known_paths, inferred_relays) for r in rows]
+
+
+@app.get("/api/mesh/live/events")
+def get_live_events():
+    since_id = request.args.get("since_id", 0, type=int)
+    limit = min(request.args.get("limit", 200, type=int), LIVE_EVENTS_MAX_LIMIT)
+    now = int(time.time())
+    rows = _q("""
+        SELECT mle.*, ns.short_name, ns.long_name, ns.lat, ns.lon
+        FROM mesh_live_events mle
+        LEFT JOIN node_stats ns ON ns.node_id = mle.node_id
+        WHERE mle.id > ?
+        ORDER BY mle.id ASC
+        LIMIT ?
+    """, (since_id, limit))
+    events = _format_live_events(rows)
+    return jsonify({
+        "events": events,
+        "last_id": events[-1]["id"] if events else since_id,
+        "server_ts": now,
+    })
+
+
+@app.get("/api/mesh/live/events/latest_id")
+def get_live_latest_id():
+    """Para arrancar el cursor de "En vivo" en el presente de una, sin traer
+    eventos -- /api/mesh/live/events?since_id=0 ordena ASC desde el más
+    viejo que sobrevive en la tabla (hasta 7 días / 500mil filas, ver
+    prune_live_events), así que su propio last_id NO es "ahora": es apenas
+    `limit` filas más adelante que el evento más viejo guardado. Usarlo como
+    cursor inicial hacía que el frontend se fuera "poniendo al día" de a
+    tandas de eventos viejos cada POLL_MS, mostrando historial como si fuera
+    tráfico recién llegado. Esto en cambio consulta MAX(id) directo, sin
+    paginar nada."""
+    row = _q("SELECT MAX(id) AS max_id FROM mesh_live_events")[0]
+    return jsonify({"last_id": row["max_id"] or 0})
+
+
+@app.get("/api/mesh/live/replay/dates")
+def get_live_replay_dates():
+    rows = _q("""
+        SELECT DISTINCT date(ts, 'unixepoch', 'localtime') AS d
+        FROM mesh_live_events
+        ORDER BY d DESC
+    """)
+    return jsonify({"dates": [r["d"] for r in rows]})
+
+
+@app.get("/api/mesh/live/replay/<date>")
+def get_live_replay_day(date):
+    rows = _q("""
+        SELECT mle.node_id, ns.short_name, ns.long_name,
+               COUNT(*) AS event_count, MIN(mle.ts) AS first_ts, MAX(mle.ts) AS last_ts
+        FROM mesh_live_events mle
+        LEFT JOIN node_stats ns ON ns.node_id = mle.node_id
+        WHERE date(mle.ts, 'unixepoch', 'localtime') = ?
+        GROUP BY mle.node_id
+        ORDER BY last_ts DESC
+    """, (date,))
+    return jsonify({
+        "date": date,
+        "nodes": rows,
+        "event_count_total": sum(r["event_count"] for r in rows),
+    })
+
+
+@app.get("/api/mesh/live/replay/<date>/events")
+def get_live_replay_events(date):
+    cursor = request.args.get("cursor", 0, type=int)
+    limit = min(request.args.get("limit", 500, type=int), LIVE_REPLAY_PAGE_MAX)
+    rows = _q("""
+        SELECT mle.*, ns.short_name, ns.long_name, ns.lat, ns.lon
+        FROM mesh_live_events mle
+        LEFT JOIN node_stats ns ON ns.node_id = mle.node_id
+        WHERE date(mle.ts, 'unixepoch', 'localtime') = ? AND mle.id > ?
+        ORDER BY mle.id ASC
+        LIMIT ?
+    """, (date, cursor, limit))
+    events = _format_live_events(rows)
+    # len(events) == limit: puede haber más en este día, el cliente pide de
+    # nuevo con ese cursor. Menos que limit: se llegó al final del día.
+    next_cursor = events[-1]["id"] if len(events) == limit else None
+    return jsonify({"events": events, "next_cursor": next_cursor})
+
+
+@app.get("/api/mesh/live/heatmap")
+def get_live_heatmap():
+    window_mins = min(request.args.get("window_mins", 60, type=int), 24 * 60)
+    since = int(time.time()) - window_mins * 60
+    rows = _q("""
+        SELECT mle.node_id, ns.lat, ns.lon, COUNT(*) AS weight
+        FROM mesh_live_events mle
+        JOIN node_stats ns ON ns.node_id = mle.node_id
+        WHERE mle.ts >= ? AND ns.lat IS NOT NULL AND ns.lon IS NOT NULL
+        GROUP BY mle.node_id
+    """, (since,))
+    return jsonify({
+        "window_mins": window_mins,
+        "points": rows,
+        "max_weight": max((r["weight"] for r in rows), default=0),
+        "generated_at": int(time.time()),
     })
 
 

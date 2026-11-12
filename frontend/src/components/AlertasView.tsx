@@ -166,6 +166,11 @@ export default function AlertasView() {
               {smnPartidos.map((g) => <SmnPartidoSection key={g.partido} group={g} />)}
             </>
           )}
+          <div className="source-attribution">
+            Fuente: Servicio Meteorológico Nacional (<a href="https://ssl.smn.gob.ar" target="_blank" rel="noopener noreferrer">ssl.smn.gob.ar</a>).
+            Datos extraídos automáticamente del feed oficial — pueden demorar en reflejar cambios
+            o tener errores de interpretación. Verificá siempre en la fuente oficial.
+          </div>
         </div>
 
         <div className="stats-chart-card">
@@ -189,6 +194,11 @@ export default function AlertasView() {
               Último chequeo: {new Date(edesScrapedAt * 1000).toLocaleString("es-AR")}
             </div>
           )}
+          <div className="source-attribution">
+            Fuente: InfoEDES (<a href="https://www.infoedes.com/obras-en-tu-barrio/" target="_blank" rel="noopener noreferrer">infoedes.com/obras-en-tu-barrio</a>).
+            Datos extraídos automáticamente de la página pública — puede haber demoras o cambios
+            de formato en el origen no detectados todavía. Verificá siempre en la fuente oficial.
+          </div>
         </div>
       </div>
 
@@ -236,6 +246,11 @@ export default function AlertasView() {
               )}
             </>
           )}
+          <div className="source-attribution">
+            Fuente: <a href="https://tropocast.eu" target="_blank" rel="noopener noreferrer">Tropocast.eu</a> (modelo GDPS).
+            Pronóstico de propagación troposférica, no es garantía de enlace — solo indica
+            potencial según el modelo. Se actualiza cada 6hs.
+          </div>
         </div>
       </div>
 

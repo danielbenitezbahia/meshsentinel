@@ -386,7 +386,11 @@ export default function Mesh3DView({ onSwitchTo2D }: { onSwitchTo2D: () => void 
     const node = nodes.find((n) => n.node_id === id);
     const map = mapRef.current;
     if (node?.lat != null && node?.lon != null && map) {
-      map.flyTo({ center: [node.lon, node.lat], zoom: Math.max(map.getZoom(), 13), duration: 600 });
+      // Mismo "pocas cuadras" que SIDEBAR_SELECT_ZOOM en MapView.tsx (2D) --
+      // MapLibre y Leaflet comparten la misma convención de zoom (esquema
+      // estándar de tiles Web Mercator), así que el mismo número da la
+      // misma escala real en los dos mapas.
+      map.flyTo({ center: [node.lon, node.lat], zoom: Math.max(map.getZoom(), 16), duration: 600 });
     }
   }, [nodes, isolateMode]);
 

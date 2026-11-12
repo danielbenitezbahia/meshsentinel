@@ -6,6 +6,9 @@ import { fetchNodeDistance } from "../api";
 interface Props {
   node: MeshNode | null;
   onClose: () => void;
+  // "right" (default, mapa clásico) o "left" -- MeshLiveView lo abre con
+  // "left" porque el borde derecho ahí es el panel "Log de eventos".
+  side?: "left" | "right";
 }
 
 function row(label: string, value: React.ReactNode) {
@@ -17,7 +20,19 @@ function row(label: string, value: React.ReactNode) {
   );
 }
 
-export default function NodePanel({ node, onClose }: Props) {
+// Mismo criterio de etiquetas que ROLE_LABEL en StatsView.tsx (duplicado
+// chico a propósito -- son vistas sin relación, no vale la pena acoplarlas
+// por 5 strings). El valor crudo puede no estar acá (ej. "CLIENT_BASE"),
+// en ese caso se muestra tal cual viene.
+const ROLE_LABEL: Record<string, string> = {
+  CLIENT: "Client",
+  CLIENT_MUTE: "Client Mute",
+  ROUTER: "Router",
+  ROUTER_LATE: "Router Late",
+  REPEATER: "Repeater",
+};
+
+export default function NodePanel({ node, onClose, side = "right" }: Props) {
   const [distance, setDistance] = useState<NodeDistanceResponse | null>(null);
   const [distLoading, setDistLoading] = useState(false);
 
@@ -49,7 +64,7 @@ export default function NodePanel({ node, onClose }: Props) {
     : null;
 
   return (
-    <div className="node-panel">
+    <div className={`node-panel${side === "left" ? " node-panel-left" : ""}`}>
       <div className="np-header">
         <div>
           <div className="np-name">{node.long_name || node.short_name || node.node_id}</div>
@@ -60,6 +75,7 @@ export default function NodePanel({ node, onClose }: Props) {
 
       <div className="np-body">
         {node.short_name && row("Nombre corto", node.short_name)}
+        {node.role && row("Rol", ROLE_LABEL[node.role] ?? node.role)}
         {row("Último visto", lastSeen)}
         {row("Hops desde BBS", node.hops_from_bbs)}
         {row("SNR desde BBS", snrLabel)}

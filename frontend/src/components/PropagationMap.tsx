@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import "leaflet.heat";
 import type { TropocastLocation } from "../types";
 import { useMapTheme } from "../useMapTheme";
 import MapThemeToggle from "./MapThemeToggle";
@@ -22,17 +23,6 @@ const LEVEL_SCALE: [string, number][] = [
   ["very_strongly_enhanced", 88],
 ];
 
-// Paleta secuencial YlOrRd (ColorBrewer), un solo recorrido de tono cada
-// vez más intenso según el score -- no es un semáforo de "peligro", folder
-// más alto = mejor condición de propagación.
-const LEVEL_COLOR: Record<string, string> = {
-  normal: "#ffeda0",
-  slightly_enhanced: "#feb24c",
-  enhanced: "#fd8d3c",
-  strongly_enhanced: "#f03b20",
-  very_strongly_enhanced: "#bd0026",
-};
-
 const LEVEL_LABEL: Record<string, string> = {
   normal: "Normales",
   slightly_enhanced: "Ligeramente elevadas",
@@ -41,87 +31,146 @@ const LEVEL_LABEL: Record<string, string> = {
   very_strongly_enhanced: "Excepcionalmente elevadas",
 };
 
+// Paleta del mapa real de tropocast.eu (violeta/azul = débil -> verde/
+// amarillo = moderado -> naranja/rojo = fuerte -> rosa = muy fuerte, escala
+// Index/100) -- reemplaza la YlOrRd que se usaba antes acá, para que esto
+// se vea lo más parecido posible a la fuente original. Formato de gradiente
+// de L.heatLayer: claves 0..1 (fracción de "max"), no 0..100.
+const HEAT_GRADIENT: Record<number, string> = {
+  0.0: "#5b21b6", // violeta -- débil
+  0.2: "#2563eb", // azul
+  0.4: "#16a34a", // verde
+  0.55: "#eab308", // amarillo -- moderado
+  0.7: "#f97316", // naranja
+  0.85: "#dc2626", // rojo -- fuerte
+  1.0: "#ec4899", // rosa -- muy fuerte
+};
+
 function levelAtScore(score: number): string {
   let level = LEVEL_SCALE[0][0];
   for (const [code, min] of LEVEL_SCALE) if (score >= min) level = code;
   return level;
 }
 
+// Metros por pixel en Web Mercator a una latitud/zoom dados -- para que el
+// radio de mezcla de la mancha de calor se corresponda con una distancia
+// real en km, no un número de pixeles fijo que no significa nada
+// geográficamente. Se recalcula en cada zoom (ver "zoomend" más abajo).
+function metersPerPixel(lat: number, zoom: number): number {
+  return (156543.03392 * Math.cos((lat * Math.PI) / 180)) / Math.pow(2, zoom);
+}
+
+// Radio de mezcla entre puntos -- NO es el radius_km de cada sector
+// (eso ya no se usa para dibujar, ver más abajo), es cuánto se funden
+// entre sí los puntos cercanos para que lean como una sola superficie
+// continua en vez de manchas aisladas por ciudad. Bahía Blanca/Monte
+// Hermoso/Tres Arroyos están a 80-150km entre sí -- con esto se solapan
+// y se leen como una sola región; Viedma y Mar del Plata, más lejos del
+// resto, quedan como su propio degradé suave en vez de un círculo duro.
+const BLEND_RADIUS_KM = 140;
+
 export default function PropagationMap({ locations, offsetHour }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const layerRef = useRef<L.LayerGroup | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const heatRef = useRef<L.HeatLayer | null>(null);
   const fittedRef = useRef(false);
   const [theme] = useMapTheme();
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
-    mapRef.current = L.map(containerRef.current, { center: DEFAULT_CENTER, zoom: 8 });
+    const map = L.map(containerRef.current, { center: DEFAULT_CENTER, zoom: 8 });
+    mapRef.current = map;
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
       maxZoom: 19,
-    }).addTo(mapRef.current);
-    layerRef.current = L.layerGroup().addTo(mapRef.current);
+    }).addTo(map);
+    markersLayerRef.current = L.layerGroup().addTo(map);
     return () => {
-      mapRef.current?.remove();
+      map.remove();
       mapRef.current = null;
     };
   }, []);
 
   useEffect(() => {
     const map = mapRef.current;
-    const layer = layerRef.current;
-    if (!map || !layer) return;
+    const markersLayer = markersLayerRef.current;
+    if (!map || !markersLayer) return;
 
-    layer.clearLayers();
-    if (locations.length === 0) return;
+    const draw = () => {
+      markersLayer.clearLayers();
+      if (locations.length === 0) {
+        heatRef.current?.remove();
+        heatRef.current = null;
+        return;
+      }
 
-    // La ubicación de radio más grande es la vista "general" (700km,
-    // centrada en Tres Picos): se dibuja solo como contorno de referencia,
-    // sin relleno, para no tapar los sectores más chicos que sí importan
-    // para ver la evolución local.
-    const general = locations.reduce((a, b) => (a.radius_km > b.radius_km ? a : b));
-    const sectors = locations.filter((l) => l.name !== general.name);
+      // Todas las ubicaciones entran a la MISMA superficie (incluida
+      // "General", el punto de 700km centrado en Tres Picos) -- antes
+      // "General" quedaba afuera y cada sector se dibujaba como su propia
+      // mancha separada, que es justamente lo que se pidió sacar: no hay
+      // fronteras por ciudad, es una sola superficie continua sobre el
+      // radio que ya tenemos establecido, como el mapa real de
+      // tropocast.eu (que tampoco corta por localidad).
+      const points: [number, number, number][] = [];
+      for (const loc of locations) {
+        const frame = offsetHour == null
+          ? loc.frames[0]
+          : loc.frames.find((f) => f.offset_hour === offsetHour);
+        if (!frame) continue;
 
-    L.circle([general.lat, general.lon], {
-      radius: general.radius_km * 1000,
-      color: "#546e7a",
-      weight: 1,
-      dashArray: "4 6",
-      fill: false,
-    }).addTo(layer);
+        points.push([loc.lat, loc.lon, Math.max(frame.score, 1)]);
 
-    for (const loc of sectors) {
-      const frame = offsetHour == null
-        ? loc.frames[0]
-        : loc.frames.find((f) => f.offset_hour === offsetHour);
-      if (!frame) continue;
+        const level = levelAtScore(frame.score);
+        const lines = [
+          `<b>${loc.name}</b>`,
+          `${LEVEL_LABEL[level]} (${frame.score}/100)`,
+          `Cobertura: ${frame.coverage_percent.toFixed(1)}%`,
+          frame.local_time ? frame.local_time : frame.valid_at,
+        ];
+        L.circleMarker([loc.lat, loc.lon], {
+          radius: 14, opacity: 0, fillOpacity: 0, interactive: true,
+        })
+          .bindTooltip(lines.join("<br>"), { direction: "top" })
+          .addTo(markersLayer);
+      }
+      if (points.length === 0) return;
 
-      const level = levelAtScore(frame.score);
-      const color = LEVEL_COLOR[level];
-      const lines = [
-        `<b>${loc.name}</b>`,
-        `${LEVEL_LABEL[level]} (${frame.score}/100)`,
-        `Cobertura: ${frame.coverage_percent.toFixed(1)}%`,
-        frame.local_time ? frame.local_time : frame.valid_at,
-      ];
+      const mpp = metersPerPixel(DEFAULT_CENTER[0], map.getZoom());
+      const radiusPx = Math.max(30, (BLEND_RADIUS_KM * 1000) / mpp);
+      // maxZoom acá NO es un límite de zoom del mapa -- leaflet.heat lo usa
+      // para escalar la intensidad de cada punto según qué tan lejos está
+      // el zoom actual de maxZoom (pensado para mapas de densidad de
+      // eventos, "más zoom = cada punto individual pesa menos"). Nuestro
+      // score YA es un valor absoluto 0-100, no una cantidad de eventos --
+      // sin fijar maxZoom = zoom actual en cada redraw, esa escala aplasta
+      // el score real a un número cercano a 0 y todos los horarios
+      // terminan pareciendo el mismo color apagado.
+      const options = {
+        radius: radiusPx, blur: radiusPx * 0.7, max: 100, minOpacity: 0.2,
+        gradient: HEAT_GRADIENT, maxZoom: map.getZoom(),
+      };
 
-      L.circle([loc.lat, loc.lon], {
-        radius: loc.radius_km * 1000,
-        color: "#fff",
-        weight: 1.5,
-        fillColor: color,
-        fillOpacity: 0.55,
-      })
-        .bindTooltip(lines.join("<br>"), { direction: "top" })
-        .addTo(layer);
-    }
+      if (!heatRef.current) {
+        heatRef.current = L.heatLayer(points, options).addTo(map);
+      } else {
+        heatRef.current.setOptions(options);
+        heatRef.current.setLatLngs(points);
+      }
 
-    if (!fittedRef.current && sectors.length > 0) {
-      fittedRef.current = true;
-      const bounds = L.latLngBounds(sectors.map((l) => [l.lat, l.lon] as [number, number]));
-      map.fitBounds(bounds, { padding: [40, 40] });
-    }
+      if (!fittedRef.current) {
+        fittedRef.current = true;
+        const bounds = L.latLngBounds(locations.map((l) => [l.lat, l.lon] as [number, number]));
+        map.fitBounds(bounds, { padding: [40, 40] });
+      }
+    };
+
+    draw();
+    // El radio de mezcla está en pixeles de pantalla (ver metersPerPixel)
+    // -- sin volver a dibujar en cada zoom, dejaría de corresponder a
+    // BLEND_RADIUS_KM apenas alguien hace zoom.
+    map.on("zoomend", draw);
+    return () => { map.off("zoomend", draw); };
   }, [locations, offsetHour]);
 
   return (
@@ -145,8 +194,8 @@ export default function PropagationMap({ locations, offsetHour }: Props) {
           <div className="propagation-legend-title">Potencial de propagación</div>
           <div className="propagation-legend-bar" />
           <div className="propagation-legend-labels">
-            <span>Mín</span>
-            <span>Máx</span>
+            <span>Débil</span>
+            <span>Muy fuerte</span>
           </div>
         </div>
       )}

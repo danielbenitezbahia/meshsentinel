@@ -4,9 +4,10 @@ import re
 import sqlite3
 import time
 from datetime import datetime
-from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 from typing import List, Dict, Tuple
+
+import smn_http
 
 FEED_URL = "https://ssl.smn.gob.ar/feeds/avisocorto_GeoRSS.xml"
 DB_PATH = "weather_alerts.sqlite"
@@ -23,8 +24,7 @@ NS = {
 
 
 def fetch_xml(url: str) -> bytes:
-    with urlopen(url, timeout=30) as r:
-        return r.read()
+    return smn_http.fetch_xml(url)
 
 
 def parse_georss_polygon(polygon_str: str) -> List[Tuple[float, float]]:

@@ -6,6 +6,10 @@ import time
 from typing import Optional
 
 DB_PATH = "traffic_stats.sqlite"
+# Apaga la captura de mesh_live_events (mapa en vivo /mesh/live, experimental)
+# sin necesitar redeploy de interface.py -- solo cambiar esto y reiniciar
+# meshboard. No afecta ninguna otra tabla ni comportamiento del BBS.
+LIVE_CAPTURE_ENABLED = True
 _WEATHER_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "brandsen_weather.json")
 
 # ── Point-in-polygon para partidos ──────────────────────────────────────────
@@ -259,6 +263,41 @@ def init_db():
     )
     cur.execute(
         "CREATE INDEX IF NOT EXISTS idx_node_events_node ON node_events(node_id)"
+    )
+
+    # Mapa en vivo (/mesh/live, experimental) -- un registro por cada
+    # recepción cruda del hook _patched en interface.py, SIN deduplicar por
+    # packet_id a propósito (una misma transmisión puede llegarle al BBS más
+    # de una vez por rutas distintas con ruteo por inundación; cada
+    # recepción es una observación real de propagación). Nunca guarda
+    # contenido de mensajes, solo metadata. Retención corta y propia, ver
+    # prune_live_events() -- separada de cleanup_old_data() a propósito.
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS mesh_live_events (
+      id               INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts               INTEGER NOT NULL,
+      node_id          TEXT    NOT NULL,
+      portnum          TEXT    NOT NULL,
+      channel_idx      INTEGER NOT NULL DEFAULT 0,
+      channel_name     TEXT,
+      is_encrypted     INTEGER NOT NULL DEFAULT 0,
+      is_broadcast     INTEGER NOT NULL DEFAULT 0,
+      to_id            TEXT,
+      rx_snr           REAL,
+      rx_rssi          REAL,
+      hop_start        INTEGER,
+      hop_limit        INTEGER,
+      hops_consumed    INTEGER,
+      relay_node_hint  TEXT,
+      packet_id        INTEGER,
+      via_mqtt         INTEGER NOT NULL DEFAULT 0
+    )
+    """)
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_mesh_live_events_ts ON mesh_live_events(ts DESC)"
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_mesh_live_events_node_ts ON mesh_live_events(node_id, ts DESC)"
     )
 
     for col, typedef in [("relay_node", "TEXT"), ("rx_snr", "REAL"), ("hop_count", "INTEGER")]:
@@ -582,6 +621,67 @@ def record_channel_packet(channel_idx: int, node_id: str, portnum: str,
         )
     con.commit()
     con.close()
+
+
+def record_live_event(channel_idx: int, node_id: str, portnum: str,
+                       channel_name: str = "", is_encrypted: int = 0,
+                       rx_snr: Optional[float] = None, *,
+                       rx_rssi: Optional[float] = None,
+                       hop_start: Optional[int] = None,
+                       hop_limit: Optional[int] = None,
+                       hops_consumed: Optional[int] = None,
+                       to_id: Optional[str] = None,
+                       is_broadcast: int = 0,
+                       relay_node_hint: Optional[str] = None,
+                       packet_id: Optional[int] = None,
+                       via_mqtt: int = 0):
+    """Para el mapa en vivo (/mesh/live, experimental) -- ver mesh_live_events
+    en init_db(). Se llama desde el mismo hook que record_channel_packet
+    (interface.py: _patched), sin deduplicar por packet_id a propósito."""
+    if not LIVE_CAPTURE_ENABLED:
+        return
+    ts = _now()
+    con = sqlite3.connect(DB_PATH)
+    con.execute(
+        "INSERT INTO mesh_live_events"
+        " (ts, node_id, portnum, channel_idx, channel_name, is_encrypted, is_broadcast,"
+        "  to_id, rx_snr, rx_rssi, hop_start, hop_limit, hops_consumed,"
+        "  relay_node_hint, packet_id, via_mqtt)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (ts, node_id, portnum, channel_idx, channel_name or None, is_encrypted, is_broadcast,
+         to_id, rx_snr, rx_rssi, hop_start, hop_limit, hops_consumed,
+         relay_node_hint, packet_id, via_mqtt),
+    )
+    con.commit()
+    con.close()
+
+
+def prune_live_events(days: int = 7, max_rows: int = 500_000) -> int:
+    """Retención propia de mesh_live_events, separada de cleanup_old_data()
+    a propósito (esa ya corre con days=30 en producción para otras tablas --
+    una tabla nueva y experimental no debe heredar ese número en silencio).
+    max_rows es un tope duro de seguridad por si un día de mucho tráfico
+    desborda antes de que corra la poda diaria."""
+    cutoff = _now() - days * 86400
+    con = sqlite3.connect(DB_PATH)
+    cur = con.cursor()
+    cur.execute("DELETE FROM mesh_live_events WHERE ts < ?", (cutoff,))
+    deleted = cur.rowcount
+
+    row = cur.execute("SELECT COUNT(*) FROM mesh_live_events").fetchone()
+    total = row[0] if row else 0
+    if total > max_rows:
+        cur.execute(
+            "DELETE FROM mesh_live_events WHERE id <= ("
+            " SELECT id FROM mesh_live_events ORDER BY id DESC LIMIT 1 OFFSET ?"
+            ")",
+            (max_rows,),
+        )
+        deleted += cur.rowcount
+
+    con.commit()
+    con.close()
+    return deleted
 
 
 def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
