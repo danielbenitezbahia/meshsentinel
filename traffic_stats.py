@@ -213,6 +213,35 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_public_channel_messages_ts ON public_channel_messages(ts DESC)"
     )
 
+    # Reacciones (tapbacks) al canal público -- separado de
+    # public_channel_messages a propósito: una reacción no es un mensaje,
+    # es metadata que se cuelga de uno (target_packet_id = decoded.replyId
+    # del paquete de reacción = packet_id del mensaje original). Si el
+    # mensaje original no está guardado (fuera de ventana, o de antes de
+    # este cambio), la reacción queda huérfana y get_recent_public_messages
+    # simplemente no la adjunta a nada -- no se muestra.
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS public_channel_reactions (
+      id                INTEGER PRIMARY KEY AUTOINCREMENT,
+      target_packet_id  INTEGER NOT NULL,
+      emoji             TEXT    NOT NULL,
+      node_id           TEXT    NOT NULL,
+      short_name        TEXT,
+      long_name         TEXT,
+      ts                INTEGER NOT NULL
+    )
+    """)
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_public_channel_reactions_target "
+        "ON public_channel_reactions(target_packet_id)"
+    )
+
+    for col, typedef in [("packet_id", "INTEGER")]:
+        try:
+            cur.execute(f"ALTER TABLE public_channel_messages ADD COLUMN {col} {typedef}")
+        except Exception:
+            pass  # ya existe
+
     cur.execute("""
     CREATE TABLE IF NOT EXISTS node_track (
       id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -777,31 +806,79 @@ def backfill_relay_node(node_id: str, relay_node: str, since_ts: int):
     con.close()
 
 
-def record_public_message(node_id: str, short_name: Optional[str], long_name: Optional[str], text: str) -> None:
+def record_public_message(node_id: str, short_name: Optional[str], long_name: Optional[str], text: str,
+                           packet_id: Optional[int] = None) -> None:
     """Guarda un mensaje de texto del canal público (MediumFast, channel_idx 0).
     Tráfico sin cifrar, visible para cualquier nodo en rango -- no es un dato
     nuevo en el sentido de privacidad, pero es la primera vez que el BBS
-    retiene el contenido (antes solo se contaba, ver channel_activity)."""
+    retiene el contenido (antes solo se contaba, ver channel_activity).
+
+    packet_id: el id real del paquete Meshtastic, para poder colgarle
+    reacciones (tapbacks) despues via record_public_reaction. None si no
+    se conoce (p.ej. un mensaje propio partido en varios chunks)."""
     ts = _now()
     con = sqlite3.connect(DB_PATH)
     con.execute(
-        "INSERT INTO public_channel_messages (node_id, short_name, long_name, text, ts) VALUES (?, ?, ?, ?, ?)",
-        (node_id, short_name, long_name, text, ts)
+        "INSERT INTO public_channel_messages (node_id, short_name, long_name, text, ts, packet_id) VALUES (?, ?, ?, ?, ?, ?)",
+        (node_id, short_name, long_name, text, ts, packet_id)
+    )
+    con.commit()
+    con.close()
+
+
+def record_public_reaction(target_packet_id: int, emoji: str, node_id: str,
+                            short_name: Optional[str], long_name: Optional[str]) -> None:
+    """Guarda una reaccion (tapback) a un mensaje del canal público.
+    target_packet_id es el packet_id del mensaje original (decoded.replyId
+    de la reaccion) -- si ese mensaje no quedo guardado, la reaccion
+    simplemente no se le va a poder adjuntar a nada (ver
+    get_recent_public_messages), queda huerfana sin romper nada."""
+    ts = _now()
+    con = sqlite3.connect(DB_PATH)
+    con.execute(
+        "INSERT INTO public_channel_reactions (target_packet_id, emoji, node_id, short_name, long_name, ts) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (target_packet_id, emoji, node_id, short_name, long_name, ts)
     )
     con.commit()
     con.close()
 
 
 def get_recent_public_messages(limit: int = 50) -> list:
+    """Devuelve los ultimos `limit` mensajes en orden CRONOLOGICO (mas
+    viejo primero, mas nuevo al final) -- pensado para pintarse directo
+    como chat sin que el frontend tenga que invertir nada. Cada mensaje
+    trae su lista de reacciones ya adjuntada (reactions: [{emoji, node_id,
+    short_name, long_name}, ...]), agrupadas por mensaje via packet_id."""
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
     rows = con.execute(
-        "SELECT node_id, short_name, long_name, text, ts FROM public_channel_messages "
+        "SELECT id, node_id, short_name, long_name, text, ts, packet_id FROM public_channel_messages "
         "ORDER BY id DESC LIMIT ?",
         (limit,)
     ).fetchall()
+    messages = [dict(r) for r in rows]
+    messages.reverse()
+
+    packet_ids = sorted({m["packet_id"] for m in messages if m.get("packet_id")})
+    reactions_by_target: dict = {}
+    if packet_ids:
+        placeholders = ",".join("?" for _ in packet_ids)
+        rx_rows = con.execute(
+            f"SELECT target_packet_id, emoji, node_id, short_name, long_name FROM public_channel_reactions "
+            f"WHERE target_packet_id IN ({placeholders}) ORDER BY ts ASC",
+            packet_ids
+        ).fetchall()
+        for r in rx_rows:
+            reactions_by_target.setdefault(r["target_packet_id"], []).append({
+                "emoji": r["emoji"], "node_id": r["node_id"],
+                "short_name": r["short_name"], "long_name": r["long_name"],
+            })
     con.close()
-    return [dict(r) for r in rows]
+
+    for m in messages:
+        m["reactions"] = reactions_by_target.get(m.get("packet_id"), [])
+    return messages
 
 
 def record_traceroute_path(target: str, path: list):

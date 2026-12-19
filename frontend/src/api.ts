@@ -1,4 +1,4 @@
-import type { NodesResponse, NeighborsResponse, TreeResponse, GraphResponse, TrackDatesResponse, TrackNodesResponse, TrackPointsResponse, TracePathResponse, TrafficStats, TrafficEvolutionResponse, StatsNodesResponse, NodeDistanceResponse, NodeEventsResponse, ActivityHeatmapResponse, ActivityAlertsResponse, LocalitiesResponse, EnergyDayResponse, VisitRow, GameRow, ChannelUtilResponse, RoleStats, SmnPartidoGroup, SmnCortoPlazoResponse, EdesOutage, EdesScraperHealth, FirmsEvent, ActiveAnnouncement, PublicChannelMessage, TropocastLocation, LiveEventsResponse, LiveReplayDatesResponse, LiveReplayDayResponse, LiveReplayEventsResponse, LiveHeatmapResponse } from "./types";
+import type { NodesResponse, NeighborsResponse, TreeResponse, GraphResponse, TrackDatesResponse, TrackNodesResponse, TrackPointsResponse, TracePathResponse, TrafficStats, TrafficEvolutionResponse, StatsNodesResponse, NodeDistanceResponse, NodeEventsResponse, ActivityHeatmapResponse, ActivityAlertsResponse, LocalitiesResponse, EnergyDayResponse, VisitRow, GameRow, ContactClickRow, ChannelUtilResponse, RoleStats, SmnPartidoGroup, SmnCortoPlazoResponse, EdesOutage, EdesScraperHealth, FirmsEvent, ActiveAnnouncement, PublicChannelMessage, TropocastLocation, LiveEventsResponse, LiveReplayDatesResponse, LiveReplayDayResponse, LiveReplayEventsResponse, LiveHeatmapResponse } from "./types";
 
 export const API_BASE = "";
 
@@ -136,6 +136,16 @@ export async function fetchVisits(period: "daily" | "monthly" | "yearly"): Promi
 
 export async function logGame(): Promise<void> {
   await fetch(`${API_BASE}/api/admin/game`, { method: "POST" }).catch(() => {});
+}
+
+export async function logContactClick(kind: "info" | "linkedin"): Promise<void> {
+  await fetch(`${API_BASE}/api/admin/contact-click?kind=${kind}`, { method: "POST" }).catch(() => {});
+}
+
+export async function fetchContactClicks(period: "daily" | "monthly" | "yearly"): Promise<{ rows: ContactClickRow[] }> {
+  const res = await fetch(`${API_BASE}/api/admin/contact-clicks?period=${period}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }
 
 export async function fetchGames(period: "daily" | "monthly" | "yearly"): Promise<{ rows: GameRow[] }> {

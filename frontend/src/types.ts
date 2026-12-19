@@ -353,6 +353,16 @@ export interface GameRow {
   country?: string;
 }
 
+export interface ContactClickRow {
+  period: string;
+  ip: string;
+  kind: "info" | "linkedin";
+  clicks: number;
+  first_ts: number;
+  last_ts: number;
+  country?: string;
+}
+
 // ─── Alertas ────────────────────────────────────────────────────────────
 
 // Mismo formato que usa el resumen diario por LoRa (11 y 18hs): agrupado
@@ -424,13 +434,23 @@ export interface ActiveAnnouncement {
   expires: string;
 }
 
+export interface PublicChannelReaction {
+  emoji: string;
+  node_id: string;
+  short_name: string | null;
+  long_name: string | null;
+}
+
 export interface PublicChannelMessage {
+  id: number;
   node_id: string;
   short_name: string | null;
   long_name: string | null;
   text: string;
   ts: number;
   mins_ago: number | null;
+  packet_id: number | null;
+  reactions: PublicChannelReaction[];
 }
 
 export interface TropocastFrame {

@@ -17,6 +17,7 @@ from interface import Interface
 import weather_alert_notifier
 import weather_alert_service
 import weather_alert_scraper
+import smn_warning_service
 import short_term_alert_scraper
 import traffic_stats
 import firms_notifier
@@ -160,6 +161,7 @@ class BBSSystem:
         self._last_firms_delivery = 0
         self._last_firms_cleanup = 0
         self._last_tropocast_run = 0
+        self._last_smn_warning_run = 0
         self._last_cleanup_run = 0
         self._brandsen_weather = traffic_stats.load_brandsen_weather()
         self._last_brandsen_weather_refresh = 0
@@ -263,6 +265,10 @@ class BBSSystem:
             if (now - self._last_tropocast_run) >= TROPOCAST_REFRESH_INTERVAL_SECONDS:
                 self._last_tropocast_run = now
                 self.refresh_tropocast()
+
+            if (now - self._last_smn_warning_run) >= WEATHER_SCRAPER_INTERVAL_SECONDS:
+                self._last_smn_warning_run = now
+                self.refresh_smn_warnings()
 
             self.refresh_brandsen_weather_if_needed()
 
@@ -1000,6 +1006,22 @@ class BBSSystem:
             logger.info("Tropocast refresh completo: %s", result)
         except Exception as exc:
             logger.exception("Error actualizando Tropocast: %s", exc)
+        try:
+            grid_result = self.tropocast_service.refresh_grid()
+            logger.info("Tropocast refresh de grilla completo: %s", grid_result)
+        except Exception as exc:
+            logger.exception("Error actualizando grilla de Tropocast: %s", exc)
+
+    def refresh_smn_warnings(self):
+        """Actualiza el cache del sistema de Alertas y Advertencias de SMN
+        (pronostico de riesgo por zona, ver smn_warning_service.py).
+        Mismo intervalo que el scraper CAP -- nunca manda nada por LoRa
+        acá, solo guarda datos para que la webapp los lea."""
+        try:
+            result = smn_warning_service.refresh()
+            logger.info("SMN warnings refresh completo: %s", result)
+        except Exception as exc:
+            logger.exception("Error actualizando SMN warnings: %s", exc)
 
     def deliver_weather_alerts(self):
         try:

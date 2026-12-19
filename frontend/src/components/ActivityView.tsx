@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { fetchActivityHeatmap, fetchActivityAlerts, fetchLocalities, fetchEnergyDay, fetchVisits, fetchGames } from "../api";
+import { fetchActivityHeatmap, fetchActivityAlerts, fetchLocalities, fetchEnergyDay, fetchVisits, fetchGames, fetchContactClicks } from "../api";
 import { todayAR, addDays, formatDateLabel } from "../dateUtils";
-import type { ActivityHeatmapNode, ActivityAlert, Locality, NodeEnvMetrics, NodeEnergyData, EnergyReading, VisitRow, GameRow } from "../types";
+import type { ActivityHeatmapNode, ActivityAlert, Locality, NodeEnvMetrics, NodeEnergyData, EnergyReading, VisitRow, GameRow, ContactClickRow } from "../types";
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 const REFRESH_MS      = 15 * 60 * 1000;  // 15 min — refresca todo
@@ -168,11 +168,11 @@ function LocalityNodeCard({ node }: { node: import("../types").LocalityNode }) {
 }
 
 // ── Localities panel ─────────────────────────────────────────────────────────
-function LocalitiesPanel({ localities, loading }: { localities: Locality[]; loading: boolean }) {
+function LocalitiesPanel({ localities, loading, onTitleClick }: { localities: Locality[]; loading: boolean; onTitleClick: () => void }) {
   return (
     <div className="localities-panel">
       <div className="alerts-panel-header">
-        <span className="alerts-panel-title">Localidades</span>
+        <span className="alerts-panel-title" onClick={onTitleClick} style={{ cursor: "default", userSelect: "none" }}>Localidades</span>
         {loading && <span className="alerts-spinner">↻</span>}
       </div>
 
@@ -237,11 +237,17 @@ function countryFlag(code?: string): string {
   );
 }
 
-function VisitsModal({ onClose }: { onClose: () => void }) {
-  const [section, setSection] = useState<"visits" | "games">("visits");
+const CONTACT_KIND_LABEL: Record<ContactClickRow["kind"], string> = {
+  info: "ℹ️ Info",
+  linkedin: "💼 LinkedIn",
+};
+
+function VisitsModal({ onClose, initialSection = "visits" }: { onClose: () => void; initialSection?: "visits" | "contacto" }) {
+  const [section, setSection] = useState<"visits" | "games" | "contacto">(initialSection);
   const [period, setPeriod] = useState<"daily" | "monthly" | "yearly">("daily");
   const [rows, setRows]       = useState<VisitRow[]>([]);
   const [gameRows, setGameRows] = useState<GameRow[]>([]);
+  const [contactRows, setContactRows] = useState<ContactClickRow[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -251,10 +257,15 @@ function VisitsModal({ onClose }: { onClose: () => void }) {
         .then(d => setRows(d.rows))
         .catch(() => setRows([]))
         .finally(() => setLoading(false));
-    } else {
+    } else if (section === "games") {
       fetchGames(period)
         .then(d => setGameRows(d.rows))
         .catch(() => setGameRows([]))
+        .finally(() => setLoading(false));
+    } else {
+      fetchContactClicks(period)
+        .then(d => setContactRows(d.rows))
+        .catch(() => setContactRows([]))
         .finally(() => setLoading(false));
     }
   }, [period, section]);
@@ -277,6 +288,15 @@ function VisitsModal({ onClose }: { onClose: () => void }) {
     Object.entries(gameGrouped).map(([p, rs]) => [p, rs.reduce((s, r) => s + r.games, 0)])
   );
 
+  // Group contact-click rows by period label
+  const contactGrouped = contactRows.reduce<Record<string, ContactClickRow[]>>((acc, r) => {
+    (acc[r.period] ??= []).push(r);
+    return acc;
+  }, {});
+  const contactTotalByPeriod = Object.fromEntries(
+    Object.entries(contactGrouped).map(([p, rs]) => [p, rs.reduce((s, r) => s + r.clicks, 0)])
+  );
+
   return (
     <div className="visits-backdrop" onClick={onClose}>
       <div className="visits-modal" onClick={e => e.stopPropagation()}>
@@ -290,6 +310,10 @@ function VisitsModal({ onClose }: { onClose: () => void }) {
               className={`visits-section-tab${section === "games" ? " visits-section-tab-active" : ""}`}
               onClick={() => setSection("games")}
             >Partidas</button>
+            <button
+              className={`visits-section-tab${section === "contacto" ? " visits-section-tab-active" : ""}`}
+              onClick={() => setSection("contacto")}
+            >Contacto</button>
           </div>
           <div className="visits-tabs">
             {(["daily", "monthly", "yearly"] as const).map(p => (
@@ -360,6 +384,32 @@ function VisitsModal({ onClose }: { onClose: () => void }) {
               </table>
             </div>
           ))}
+
+          {/* Contact clicks section */}
+          {!loading && section === "contacto" && contactRows.length === 0 && <div className="visits-empty">Sin clicks aún</div>}
+          {!loading && section === "contacto" && Object.entries(contactGrouped).map(([p, pRows]) => (
+            <div key={p} className="visits-group">
+              <div className="visits-group-header">
+                <span className="visits-period">{p}</span>
+                <span className="visits-period-total">{contactTotalByPeriod[p]} click{contactTotalByPeriod[p] !== 1 ? "s" : ""}</span>
+              </div>
+              <table className="visits-table">
+                <tbody>
+                  {pRows.map((r, i) => (
+                    <tr key={i} className="visits-row">
+                      <td className="visits-country">{countryFlag(r.country)}</td>
+                      <td className="visits-ip">{r.ip}</td>
+                      <td className="visits-count">{r.clicks}×</td>
+                      <td className="visits-ua">{CONTACT_KIND_LABEL[r.kind]}</td>
+                      {period === "daily" && (
+                        <td className="visits-time">{fmtTs(r.first_ts)}{r.first_ts !== r.last_ts ? ` – ${fmtTs(r.last_ts)}` : ""}</td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
         </div>
       </div>
     </div>
@@ -386,7 +436,9 @@ export default function ActivityView() {
   const [tooltip, setTooltip]           = useState<{ text: string; x: number; y: number } | null>(null);
   const nameTipTimerRef  = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showVisits, setShowVisits]     = useState(false);
+  const [visitsInitialSection, setVisitsInitialSection] = useState<"visits" | "contacto">("visits");
   const analysisClicksRef = useRef<number[]>([]);
+  const localidadesClicksRef = useRef<number[]>([]);
 
   const handleSlotHover = useCallback((text: string, e: React.MouseEvent) => {
     setTooltip({ text, x: e.clientX, y: e.clientY });
@@ -470,6 +522,18 @@ export default function ActivityView() {
     analysisClicksRef.current = recent;
     if (recent.length >= 5) {
       analysisClicksRef.current = [];
+      setVisitsInitialSection("visits");
+      setShowVisits(true);
+    }
+  }, []);
+
+  const handleLocalidadesClick = useCallback(() => {
+    const now = Date.now();
+    const recent = [...localidadesClicksRef.current, now].filter(t => now - t < 3000);
+    localidadesClicksRef.current = recent;
+    if (recent.length >= 5) {
+      localidadesClicksRef.current = [];
+      setVisitsInitialSection("contacto");
       setShowVisits(true);
     }
   }, []);
@@ -591,12 +655,12 @@ export default function ActivityView() {
         </div>
 
         {/* Col 3: Localidades (25%) */}
-        <LocalitiesPanel localities={localities} loading={loadingLoc} />
+        <LocalitiesPanel localities={localities} loading={loadingLoc} onTitleClick={handleLocalidadesClick} />
 
       </div>
     </div>
 
-    {showVisits && <VisitsModal onClose={() => setShowVisits(false)} />}
+    {showVisits && <VisitsModal onClose={() => setShowVisits(false)} initialSection={visitsInitialSection} />}
     </>
   );
 }

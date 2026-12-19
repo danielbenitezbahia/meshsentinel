@@ -246,21 +246,31 @@ class Interface:
                 hop_limit = packet.get("hopLimit")
                 hops_val  = (hop_start - hop_limit) if (hop_start is not None and hop_limit is not None) else None
                 relay_num = packet.get("relayNode")
-                relay_id  = f"!{relay_num:08x}" if isinstance(relay_num, int) and relay_num else None
 
                 if sender != self._own_node_id and traffic_stats.is_new_node(sender):
-                    # Resolver nombre del nodo que está escuchando directamente al nuevo
-                    # (se usa como fallback si el traceroute no responde a tiempo)
+                    # relayNode es solo 1 byte (los 8 bits bajos del node number
+                    # del relay), nunca un node_id completo -- formatearlo
+                    # directo con %08x arma un ID inventado que casi nunca
+                    # coincide con un nodo real. Se resuelve contra los nodos
+                    # ya conocidos (resolve_relay_node) y solo se usa si
+                    # matchea sin ambigüedad; si no, heard_by queda None (se
+                    # usado como fallback si el traceroute no responde a tiempo).
+                    heard_by = None
                     heard_by_short, heard_by_long = None, None
-                    if relay_id:
+                    if isinstance(relay_num, int) and relay_num:
                         try:
-                            nodes = getattr(self.interface, "nodes", {}) or {}
-                            ri = nodes.get(relay_id, {})
-                            ru = ri.get("user", {}) if isinstance(ri.get("user"), dict) else {}
-                            heard_by_short = ru.get("shortName") or ri.get("shortName")
-                            heard_by_long  = ru.get("longName")  or ri.get("longName")
+                            heard_by = traffic_stats.resolve_relay_node(relay_num)
                         except Exception:
-                            pass
+                            heard_by = None
+                        if heard_by:
+                            try:
+                                nodes = getattr(self.interface, "nodes", {}) or {}
+                                ri = nodes.get(heard_by, {})
+                                ru = ri.get("user", {}) if isinstance(ri.get("user"), dict) else {}
+                                heard_by_short = ru.get("shortName") or ri.get("shortName")
+                                heard_by_long  = ru.get("longName")  or ri.get("longName")
+                            except Exception:
+                                pass
 
                     # No avisar todavía: se dispara un traceroute y se espera la
                     # respuesta (o timeout) para mandar el aviso con la ruta completa.
@@ -269,7 +279,7 @@ class Interface:
                         "long_name": long_name,
                         "hops": hops_val,
                         "snr": snr_val,
-                        "heard_by": relay_id,
+                        "heard_by": heard_by,
                         "heard_by_short": heard_by_short,
                         "heard_by_long": heard_by_long,
                         "queued_at": time.time(),
@@ -544,12 +554,27 @@ class Interface:
                 channel_idx = packet.get("channel", 0) or 0
                 is_dup = self._is_duplicate_packet(packet.get("id"))
 
+                # Reacción (tapback) a un mensaje, no un mensaje en sí -- el
+                # protobuf marca esto con emoji=1 y replyId=packet_id del
+                # mensaje original. No es un comando de texto: no pasa por
+                # on_channel_message, y se guarda aparte (ver
+                # public_channel_reactions) en vez de como fila de chat.
+                if decoded.get("emoji"):
+                    reply_id = decoded.get("replyId")
+                    if channel_idx == 0 and sender and text and reply_id and not is_dup:
+                        try:
+                            traffic_stats.record_public_reaction(reply_id, text, sender, short_name, long_name)
+                        except Exception:
+                            logger.exception("record_public_reaction failed for %s", sender)
+                    return
+
                 # Canal público (MediumFast) -- se guarda el texto para el feed
                 # "en vivo" de la pestaña Alertas. Tráfico sin cifrar, visible
                 # para cualquier nodo en rango.
                 if channel_idx == 0 and sender and text and not is_dup:
                     try:
-                        traffic_stats.record_public_message(sender, short_name, long_name, text)
+                        traffic_stats.record_public_message(sender, short_name, long_name, text,
+                                                              packet_id=packet.get("id"))
                     except Exception:
                         logger.exception("record_public_message failed for %s", sender)
 
@@ -1283,12 +1308,16 @@ class Interface:
             bbs = getattr(self, "bbs", None)
             if bbs and hasattr(bbs, "notify_new_node"):
                 try:
+                    # Sin traceroute confirmado no hay forma real de saber por
+                    # dónde entró el nodo a la mesh del sudoeste -- el
+                    # relayNode del paquete original (data["heard_by"]) es
+                    # solo el relay adyacente AL BBS, no el que escucha
+                    # directo al nodo lejano del otro lado (pueden ser nodos
+                    # distintos si hay 2+ relays en el medio). No se manda
+                    # para no afirmar una entrada que no está confirmada.
                     bbs.notify_new_node(
                         nid, data["short_name"], data["long_name"],
                         hops=data["hops"], snr=data["snr"],
-                        heard_by=data["heard_by"],
-                        heard_by_short=data["heard_by_short"],
-                        heard_by_long=data["heard_by_long"],
                     )
                 except Exception:
                     logger.exception("notify_new_node (timeout fallback) failed for %s", nid)
@@ -1522,9 +1551,10 @@ class Interface:
 
         try:
             chunks = self._split_chunks(message, MAX_TEXT_LEN) if isinstance(message, str) else [str(message)]
+            sent_packet = None
 
             for i, chunk in enumerate(chunks, start=1):
-                self.interface.sendText(
+                sent_packet = self.interface.sendText(
                     chunk,
                     destinationId="^all",
                     wantAck=False,
@@ -1549,6 +1579,30 @@ class Interface:
                     "Resent chunk 1/%s on channelIndex=%s for redundancy: %r",
                     len(chunks), channel_index, chunks[0]
                 )
+
+            # Canal público (MediumFast): lo que el BBS mismo escribe ahí
+            # también tiene que verse en el feed "en vivo" de la pestaña
+            # Alertas -- antes solo se grababan los mensajes RECIBIDOS de
+            # otros nodos (ver on_receive), nunca lo que el propio BBS manda.
+            # packet_id solo se guarda cuando el mensaje entró en un solo
+            # chunk (si no, qué id representaría "el mensaje" es ambiguo --
+            # son packets distintos) para que pueda recibir reacciones.
+            if channel_index == 0 and self._own_node_id:
+                own_packet_id = None
+                if len(chunks) == 1:
+                    try:
+                        own_packet_id = getattr(sent_packet, "id", None)
+                    except Exception:
+                        own_packet_id = None
+                try:
+                    traffic_stats.record_public_message(
+                        self._own_node_id, self._label_for_node(self._own_node_id), None,
+                        message if isinstance(message, str) else str(message),
+                        packet_id=own_packet_id,
+                    )
+                except Exception:
+                    logger.exception("record_public_message failed for own BBS message")
+
             return True
 
         except Exception as e:

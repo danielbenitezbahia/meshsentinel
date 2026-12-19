@@ -29,6 +29,7 @@ import short_term_alert_scraper
 import traffic_stats
 import tropocast_service
 import weather_alert_service
+import smn_warning_service
 
 app = Flask(__name__)
 CORS(app)
@@ -84,6 +85,15 @@ def _migrate():
     )
     """)
     cur.execute("CREATE INDEX IF NOT EXISTS idx_game_ts ON game_log(ts DESC)")
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS contact_click_log (
+      id    INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts    INTEGER NOT NULL,
+      ip    TEXT    NOT NULL,
+      kind  TEXT    NOT NULL
+    )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_contact_click_ts ON contact_click_log(ts DESC)")
     cur.execute("""
     CREATE TABLE IF NOT EXISTS ip_country (
       ip          TEXT PRIMARY KEY,
@@ -844,12 +854,27 @@ def get_track_dates():
 
 @app.get("/api/tracks/<date>")
 def get_track_nodes(date):
+    # pts >= 2 EL MISMO DIA: dos puntos separados por varios dias no son
+    # una trayectoria real (pueden ser dos apariciones sueltas sin relacion,
+    # o directamente un fix GPS erroneo) -- conectarlos con una linea
+    # mostraria un viaje que nunca pasó. Un nodo que solo aparece de vez
+    # en cuando y nunca junta 2 puntos en un mismo dia correctamente no
+    # tiene trayectoria real para mostrar ese dia.
+    #
+    # El nombre se completa con node_stats porque node_track solo guarda
+    # una foto del nombre al momento de cada punto -- si ese dia puntual
+    # el nombre todavia no se conocia (p.ej. el primer avistaje de un
+    # nodo), queda NULL en node_track aunque node_stats ya lo tenga de
+    # una aparicion anterior.
     rows = _q("""
-        SELECT node_id, long_name, short_name,
-               COUNT(*) AS pts, MIN(ts) AS first_ts, MAX(ts) AS last_ts
-        FROM node_track
-        WHERE date(ts, 'unixepoch', 'localtime') = ?
-        GROUP BY node_id
+        SELECT nt.node_id,
+               COALESCE(nt.long_name, ns.long_name)   AS long_name,
+               COALESCE(nt.short_name, ns.short_name) AS short_name,
+               COUNT(*) AS pts, MIN(nt.ts) AS first_ts, MAX(nt.ts) AS last_ts
+        FROM node_track nt
+        LEFT JOIN node_stats ns ON ns.node_id = nt.node_id
+        WHERE date(nt.ts, 'unixepoch', 'localtime') = ?
+        GROUP BY nt.node_id
         HAVING pts >= 2
         ORDER BY last_ts DESC
     """, (date,))
@@ -1290,6 +1315,36 @@ def get_smn_alerts():
         partidos = weather_alert_service.get_grouped_alerts()
     except Exception:
         return jsonify({"partidos": [], "error": "no se pudo leer weather_alerts.sqlite"}), 200
+
+    # Sistema de "Alertas y Advertencias" de SMN (pronostico por zona,
+    # ver smn_warning_service.py) -- fuente separada del CAP, se fusiona
+    # acá para que la webapp muestre ambas sin que el frontend sepa que
+    # son dos sistemas distintos. Cobertura parcial a propósito (ver
+    # WARNING_ZONES en ese módulo): solo Tormenta/Amarillo por ahora.
+    try:
+        by_partido = {p["partido"]: p for p in partidos}
+        for partido, alerts in smn_warning_service.get_current_partido_alerts().items():
+            for a in alerts:
+                dayparts_txt = "/".join(a["dayparts"]) if a["dayparts"] else "hoy"
+                entry = {
+                    "title": "Tormentas",
+                    "severity": "Moderate",
+                    "severity_color": weather_alert_service.severity_to_color("Moderate"),
+                    "severity_label": weather_alert_service.severity_to_label("Moderate"),
+                    "icon": weather_alert_service.alert_icon("Tormentas"),
+                    "window_text": f"hoy {dayparts_txt}",
+                    "onset": None,
+                    "expires": None,
+                }
+                if partido in by_partido:
+                    by_partido[partido]["alerts"].append(entry)
+                else:
+                    new_group = {"partido": partido, "alerts": [entry]}
+                    partidos.append(new_group)
+                    by_partido[partido] = new_group
+    except Exception:
+        pass  # best-effort: si falla, la webapp sigue mostrando solo el CAP
+
     return jsonify({"partidos": partidos})
 
 
@@ -1703,6 +1758,44 @@ def admin_games():
         WHERE ts >= ?
         GROUP BY period, ip
         ORDER BY period DESC, games DESC
+    """, (since,))
+    country_map = {r["ip"]: _get_country(r["ip"]) for r in {r["ip"]: r for r in rows}.values()}
+    for r in rows:
+        r["country"] = country_map[r["ip"]]
+    return jsonify({"rows": rows})
+
+
+@app.post("/api/admin/contact-click")
+def admin_contact_click_log():
+    kind = request.args.get("kind", "")
+    if kind not in ("info", "linkedin"):
+        return jsonify({"ok": False}), 400
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    ip = forwarded.split(",")[0].strip() if forwarded else (request.remote_addr or "")
+    con = _con()
+    con.execute("INSERT INTO contact_click_log(ts, ip, kind) VALUES(?,?,?)", (int(time.time()), ip, kind))
+    con.commit()
+    con.close()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/admin/contact-clicks")
+def admin_contact_clicks():
+    period = request.args.get("period", "daily")
+    date_expr, since = _period_date_expr_and_since(period)
+
+    rows = _q(f"""
+        SELECT
+            {date_expr}  AS period,
+            ip,
+            kind,
+            COUNT(*)     AS clicks,
+            MIN(ts)      AS first_ts,
+            MAX(ts)      AS last_ts
+        FROM contact_click_log
+        WHERE ts >= ?
+        GROUP BY period, ip, kind
+        ORDER BY period DESC, clicks DESC
     """, (since,))
     country_map = {r["ip"]: _get_country(r["ip"]) for r in {r["ip"]: r for r in rows}.values()}
     for r in rows:

@@ -1,10 +1,21 @@
-"""Fetch compartido para los feeds del SMN, con reintento por User-Agent.
+"""Fetch compartido para los feeds del SMN, con reintento adaptativo.
 
-SMN le aplica 429 sostenido (horas, no segundos) al User-Agent default de
-urllib pese a un volumen de requests muy por debajo del limite que ellos
-mismos publican -- ver bbs_system.py check_short_term_alerts(). Si en el
-futuro vuelve a pasar lo mismo con un User-Agent de navegador fijo, esto
-prueba los siguientes de la lista antes de rendirse.
+Los dos feeds que usa este proyecto reaccionan AL REVES uno del otro frente
+al User-Agent:
+
+- avisocorto_GeoRSS.xml (corto plazo) devuelve 429 sostenido (horas) al UA
+  default de urllib, pero funciona con un UA de navegador.
+- CAP/AR.php (largo plazo) funciona con el UA default de urllib, pero un UA
+  de navegador le hace servir la pagina de challenge de Cloudflare (HTML,
+  no XML) -- confirmado el 2026-11-13, rompia el scraper de alertas por
+  partido en silencio (ParseError atrapado por el try/except de
+  refresh_weather_alerts).
+
+Por eso probamos primero el UA default (lo que necesita CAP/AR.php) y solo
+si eso falla (429, o la respuesta no es XML -- p.ej. un challenge page)
+probamos los de navegador como respaldo. Si en el futuro alguno de los dos
+feeds cambia de comportamiento, este orden sigue cubriendo ambos casos sin
+tocar los scrapers.
 """
 
 import time
@@ -18,19 +29,31 @@ USER_AGENTS = [
 ]
 
 
+def _looks_like_xml(data: bytes) -> bool:
+    head = data.lstrip()[:100].lower()
+    return head.startswith(b"<?xml") or head.startswith(b"<rss") or head.startswith(b"<feed")
+
+
 def fetch_xml(url: str, timeout: int = 30) -> bytes:
-    """Descarga `url`. Si el servidor devuelve 429, reintenta con el
-    siguiente User-Agent de USER_AGENTS (con una pausa corta entre
-    intentos) antes de propagar el error."""
+    """Descarga `url`. Prueba primero sin User-Agent custom (default de
+    urllib). Si eso da 429 o devuelve algo que no es XML, prueba cada UA
+    de USER_AGENTS en orden antes de rendirse."""
     last_exc = None
-    for i, ua in enumerate(USER_AGENTS):
-        req = Request(url, headers={"User-Agent": ua})
+    for ua in [None] + USER_AGENTS:
+        headers = {"User-Agent": ua} if ua else {}
+        req = Request(url, headers=headers)
         try:
             with urlopen(req, timeout=timeout) as r:
-                return r.read()
+                data = r.read()
         except HTTPError as exc:
             last_exc = exc
-            if exc.code != 429 or i == len(USER_AGENTS) - 1:
-                raise
-            time.sleep(2)
+            if exc.code == 429:
+                time.sleep(2)
+                continue
+            raise
+
+        if _looks_like_xml(data):
+            return data
+        last_exc = ValueError(f"Respuesta de {url} no parece XML (UA={ua!r}): {data[:80]!r}")
+
     raise last_exc

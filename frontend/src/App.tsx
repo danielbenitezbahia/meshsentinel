@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
 import { Routes, Route, NavLink, Navigate } from "react-router-dom";
-import { fetchGraph } from "./api";
+import { fetchGraph, logContactClick } from "./api";
 import type { MeshNode, MeshEdge, GraphFreshness } from "./types";
 import MapView from "./components/MapView";
 import NodePanel from "./components/NodePanel";
@@ -234,7 +234,7 @@ function ContactInfo() {
     <>
       <button
         className="tabbar-info-btn"
-        onClick={() => setOpen(true)}
+        onClick={() => { setOpen(true); logContactClick("info"); }}
         aria-label="Contacto"
         title="Contacto"
       >
@@ -261,6 +261,7 @@ function ContactInfo() {
                 href="https://www.linkedin.com/in/daniel-benitez-47301944/"
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => logContactClick("linkedin")}
               >
                 <span className="contact-modal-icon">💼</span> LinkedIn
               </a>

@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -45,6 +46,9 @@ class Location:
 
 
 # Tres Picos (vista general) + corredores de ejemplo del pedido original.
+# Usados por las funciones de TEXTO del BBS (sector_forecast,
+# favorable_windows, resumen por LoRa) -- nunca mezclar con GRID_LOCATIONS,
+# que son puntos genéricos sin nombre real y arruinarían esas comparaciones.
 LOCATIONS = [
     Location("General (700km)", -38.1580, -61.9524, 700),
     Location("Bahía Blanca", -38.7196, -62.2724, 100),
@@ -53,6 +57,43 @@ LOCATIONS = [
     Location("Monte Hermoso", -38.9842, -61.2906, 80),
     Location("Mar del Plata", -37.9975, -57.5428, 100),
 ]
+
+
+def _km_to_deg_lat(km: float) -> float:
+    return km / 111.0
+
+
+def _km_to_deg_lon(km: float, at_lat: float) -> float:
+    return km / (111.0 * math.cos(math.radians(at_lat)))
+
+
+def _build_grid(center_lat: float, center_lon: float, radius_km: float,
+                 steps: int, cell_radius_km: float) -> list:
+    """Grilla cuadrada steps x steps centrada en (center_lat, center_lon),
+    cubriendo +/- radius_km en cada eje. SOLO para el heatmap continuo de
+    la webapp (ver all_latest_frames) -- un puñado de puntos con nombre
+    (LOCATIONS) nunca se va a leer como una superficie continua en el mapa
+    por más que se ajuste el blending del lado del frontend, porque la API
+    de Tropocast no tiene un endpoint de grilla/raster: solo se puede
+    pedir punto por punto. Esta grilla sirve esa necesidad sin tocar
+    LOCATIONS ni las funciones de texto del BBS que dependen de él."""
+    half = (steps - 1) / 2
+    lat_step = _km_to_deg_lat(radius_km) / half
+    lon_step = _km_to_deg_lon(radius_km, center_lat) / half
+    points = []
+    for i in range(steps):
+        for j in range(steps):
+            lat = center_lat + (i - half) * lat_step
+            lon = center_lon + (j - half) * lon_step
+            points.append(Location(f"Grilla {i}-{j}", lat, lon, cell_radius_km))
+    return points
+
+
+# 5x5 = 25 puntos sobre el mismo radio de 700km centrado en Tres Picos.
+# cell_radius_km ~ mitad del espaciado entre puntos (~350km de lado,
+# ~175km de radio) para que las áreas de celdas vecinas se solapen un
+# poco y el heatmap lea continuo, sin duplicar demasiado la medición.
+GRID_LOCATIONS = _build_grid(-38.1580, -61.9524, 700, steps=5, cell_radius_km=175)
 
 
 def level_at_score(score: int) -> str:
@@ -80,10 +121,12 @@ class TropocastService:
         client: Optional[TropocastClient] = None,
         db_path: str = DB_PATH,
         locations: Optional[list] = None,
+        grid_locations: Optional[list] = None,
     ):
         self.client = client or TropocastClient()
         self.db_path = db_path
         self.locations = locations if locations is not None else LOCATIONS
+        self.grid_locations = grid_locations if grid_locations is not None else GRID_LOCATIONS
         self.init_db()
 
     @property
@@ -164,6 +207,21 @@ class TropocastService:
                 result[location.name] = "error"
         return result
 
+    def refresh_grid(self) -> dict:
+        """Igual que refresh(), pero para GRID_LOCATIONS -- la grilla
+        separada que alimenta el heatmap continuo de la webapp. 25 puntos
+        a ~6s cada uno: esto tarda varios minutos, se llama desde el mismo
+        ciclo de refresh_tropocast() en bbs_system.py pero es una pasada
+        propia, no se mezcla con el resumen de refresh()."""
+        result = {}
+        for location in self.grid_locations:
+            try:
+                result[location.name] = self._refresh_one(location)
+            except Exception:
+                logger.exception("Tropocast: error actualizando %s", location.name)
+                result[location.name] = "error"
+        return result
+
     def _refresh_one(self, location: Location) -> str:
         known_run = self._latest_known_run(location.name)
 
@@ -229,9 +287,14 @@ class TropocastService:
         """Última corrida guardada por ubicación, con sus frames (hora,
         score, cobertura) -- para el mapa de evolución de la webapp
         (ver /api/alerts/tropocast en api.py). Nunca dispara una consulta
-        de red, solo lee lo que el scheduler ya guardó."""
+        de red, solo lee lo que el scheduler ya guardó.
+
+        Incluye LOCATIONS (nombres reales) + GRID_LOCATIONS (la grilla
+        para el heatmap continuo) -- el frontend ya mezcla todos los
+        puntos recibidos en una sola superficie, así que agregar la
+        grilla acá no necesita ningún cambio del lado de la webapp."""
         result = []
-        for loc in self.locations:
+        for loc in self.locations + self.grid_locations:
             data = self._latest_for(loc.name)
             if data is None:
                 continue

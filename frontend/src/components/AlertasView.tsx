@@ -1,11 +1,11 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   fetchSmnAlerts, fetchSmnCortoPlazo, fetchEdesOutages,
   fetchFirmsEvents, fetchAnnouncement, fetchPublicChannel, fetchTropocastForecast,
 } from "../api";
 import type {
   SmnPartidoGroup, SmnCortoPlazoItem, EdesOutage, EdesScraperHealth, FirmsEvent,
-  ActiveAnnouncement, PublicChannelMessage, TropocastLocation,
+  ActiveAnnouncement, PublicChannelMessage, PublicChannelReaction, TropocastLocation,
 } from "../types";
 import FireMap from "./FireMap";
 import PropagationMap from "./PropagationMap";
@@ -18,6 +18,20 @@ function minsAgoLabel(mins: number | null): string {
   if (mins < 60) return `hace ${mins} min`;
   const h = Math.floor(mins / 60);
   return `hace ${h}h`;
+}
+
+// Agrupa reacciones repetidas del mismo emoji en una sola "pastilla" con
+// contador (estilo WhatsApp/Telegram), con los nombres largos de quién
+// reaccionó listos para el tooltip al pasar el mouse.
+function groupReactions(reactions: PublicChannelReaction[]): { emoji: string; count: number; names: string }[] {
+  const byEmoji = new Map<string, string[]>();
+  for (const r of reactions) {
+    const name = r.long_name || r.short_name || r.node_id;
+    const list = byEmoji.get(r.emoji);
+    if (list) list.push(name);
+    else byEmoji.set(r.emoji, [name]);
+  }
+  return [...byEmoji.entries()].map(([emoji, names]) => ({ emoji, count: names.length, names: names.join(", ") }));
 }
 
 // Mismo agrupado por partido, color de severidad (🟡 Moderate / 🟠 Severe /
@@ -123,6 +137,16 @@ export default function AlertasView() {
   const loadPublicChannel = useCallback(() => {
     fetchPublicChannel().then((r) => setPublicMessages(r.messages)).catch(() => {});
   }, []);
+
+  // El feed viene en orden cronológico (más viejo arriba) -- el scroll
+  // siempre se clava al final, tanto al cargar la pestaña como en cada
+  // actualización del polling, para que lo último esté siempre visible
+  // (igual que la app de Android).
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [publicMessages]);
 
   useEffect(() => {
     loadPublicChannel();
@@ -259,14 +283,29 @@ export default function AlertasView() {
         {publicMessages.length === 0 ? (
           <div className="rank-empty">Sin mensajes recientes</div>
         ) : (
-          <div className="public-channel-list">
-            {publicMessages.map((m, i) => (
-              <div key={i} className="public-channel-item">
-                <span className="public-channel-sender">{m.short_name || m.long_name || m.node_id}</span>
-                <span className="public-channel-text">{m.text}</span>
-                <span className="public-channel-time">{minsAgoLabel(m.mins_ago)}</span>
-              </div>
-            ))}
+          <div className="chat-scroll" ref={chatScrollRef}>
+            {publicMessages.map((m) => {
+              const isOwn = m.short_name === "BBS";
+              const reactions = groupReactions(m.reactions);
+              return (
+                <div key={m.id} className={`chat-row${isOwn ? " chat-row-own" : ""}`}>
+                  <div className="chat-bubble">
+                    {!isOwn && <div className="chat-bubble-sender">{m.short_name || m.long_name || m.node_id}</div>}
+                    <div className="chat-bubble-text">{m.text}</div>
+                    <div className="chat-bubble-time">{minsAgoLabel(m.mins_ago)}</div>
+                    {reactions.length > 0 && (
+                      <div className="chat-reactions">
+                        {reactions.map((r) => (
+                          <span key={r.emoji} className="chat-reaction-badge" title={r.names}>
+                            {r.emoji}{r.count > 1 ? ` ${r.count}` : ""}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
