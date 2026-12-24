@@ -163,6 +163,51 @@ class TestParseHorarioConMinutos(unittest.TestCase):
         self.assertEqual((rows[0]["time_start"], rows[0]["time_end"]), ("08:00", "11:00"))
 
 
+class TestParseEncabezadoStrongYLocalidadPartida(unittest.TestCase):
+    """EDES dejó de dar resultados otra vez entre el 2026-12-11 y el
+    2026-12-19 (0 filas, day_blocks_found en 0 esta vez -- antes el
+    encabezado del día era siempre <b>...</b>, ahora puede ser
+    <strong>...</strong>). De paso, dos cosas más en el mismo HTML real:
+    la localidad vino partida en dos tags consecutivos
+    (<strong>BAHIA</strong> <strong>BLANCA</strong> en vez de un solo
+    tag), y el PRIMER horario del día vino sin el "de" inicial ("– 8 a
+    12:30hs" en vez de "– de 8 a 12:30hs"). HTML real bajado el
+    2026-12-19."""
+
+    def test_encabezado_strong_localidad_partida_y_horario_sin_de(self):
+        html = """
+        <p><strong>Sábado 19 de diciembre</strong></p>
+        <ul>
+        <li><strong>BAHIA</strong> <strong>BLANCA</strong><br />&#8211; 8 a 12:30hs, afecta al cuadrante comprendido por las calles: José Luis Ramirez Urtasun, Indiada, Pilmaiquen, Guardia Vieja<br />&#8211; de 8 a 12:30hs, afecta al cuadrante comprendido por las calles: Terrada, Nicolas Pirez, Vieytes, 17 de Mayo.</li>
+        </ul>
+        """
+        rows = edes_scraper.parse(html, reference=date(2026, 12, 19))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["locality"], "BAHIA BLANCA")
+        self.assertEqual(rows[1]["locality"], "BAHIA BLANCA")
+        self.assertEqual((rows[0]["time_start"], rows[0]["time_end"]), ("08:00", "12:30"))
+        self.assertEqual((rows[1]["time_start"], rows[1]["time_end"]), ("08:00", "12:30"))
+        self.assertEqual(rows[0]["streets"], "José Luis Ramirez Urtasun, Indiada, Pilmaiquen, Guardia Vieja")
+
+    def test_encabezado_b_sigue_funcionando(self):
+        html = """
+        <p><b>Lunes 2 de noviembre</b></p>
+        <ul><li><b>LAPRIDA</b>&#8211; de 8 a 11hs, afecta a la zona de Las Hermanas</li></ul>
+        """
+        rows = edes_scraper.parse(html, reference=date(2026, 11, 2))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["locality"], "LAPRIDA")
+
+    def test_localidad_en_un_solo_tag_sigue_funcionando(self):
+        html = """
+        <p><strong>Martes 20 de diciembre</strong></p>
+        <ul><li><strong>CORONEL DORREGO</strong><br />&#8211; de 9 a 13hs, afecta a la zona de Centro</li></ul>
+        """
+        rows = edes_scraper.parse(html, reference=date(2026, 12, 20))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["locality"], "CORONEL DORREGO")
+
+
 class TestParseSintetico(unittest.TestCase):
     def test_sin_cortes_programados_devuelve_lista_vacia(self):
         html = "<html><body><p>No hay obras programadas por el momento.</p></body></html>"
@@ -274,6 +319,39 @@ class TestStorageRoundtrip(unittest.TestCase):
         edes_scraper.store_scrape([], scraped_at=1000)
         self.assertEqual(edes_scraper.get_latest_outages(), [])
 
+    def test_confirmacion_de_vacio_tapa_cortes_viejos_ya_vencidos(self):
+        # EDES confirmó que ya no hay nada programado (ver NO_OUTAGES_RE),
+        # pero la corrida vieja con cortes reales sigue en la tabla
+        # outages (store_scrape no borra nada) -- no hay que seguir
+        # mostrando esos cortes como si fueran los vigentes, la propia
+        # página dice que ya no lo son. Encontrado 2026-12-24.
+        viejo = [{
+            "outage_date": "2026-12-19", "locality": "BAHIA BLANCA",
+            "time_start": "08:00", "time_end": "12:30",
+            "streets": "x", "raw_line": "raw",
+        }]
+        edes_scraper.store_scrape(viejo, scraped_at=1000)
+        edes_scraper._log_scrape_attempt(ok=True, day_blocks_found=0, rows_found=0, error=None,
+                                           confirmed_empty=True)
+        self.assertEqual(edes_scraper.get_latest_outages(), [])
+
+    def test_sin_confirmacion_de_vacio_sigue_mostrando_los_viejos(self):
+        # Si la corrida más reciente NO confirmó explícitamente que no hay
+        # nada (p.ej. el scraper todavía no corrió de nuevo, o dio un
+        # error de red), hay que seguir mostrando los últimos cortes
+        # reales conocidos en vez de vaciar todo a lo loco.
+        viejo = [{
+            "outage_date": "2026-12-19", "locality": "BAHIA BLANCA",
+            "time_start": "08:00", "time_end": "12:30",
+            "streets": "x", "raw_line": "raw",
+        }]
+        edes_scraper.store_scrape(viejo, scraped_at=1000)
+        edes_scraper._log_scrape_attempt(ok=False, day_blocks_found=0, rows_found=0,
+                                           error="network down", confirmed_empty=False)
+        latest = edes_scraper.get_latest_outages()
+        self.assertEqual(len(latest), 1)
+        self.assertEqual(latest[0]["locality"], "BAHIA BLANCA")
+
 
 class TestScraperHealth(unittest.TestCase):
     """get_scraper_health(): la señal para distinguir 'no hay nada
@@ -298,11 +376,25 @@ class TestScraperHealth(unittest.TestCase):
         self.assertFalse(health["looks_broken"])
 
     def test_corridas_normales_sin_cortes_no_se_marcan_rotas(self):
-        # Día real sin nada programado: la página ni pone el encabezado.
+        # Día real sin nada programado: la página ni pone el encabezado de
+        # día, pero SÍ confirma explícitamente que no hay nada (ver
+        # NO_OUTAGES_RE) -- eso es lo que la distingue de un formato roto.
         for _ in range(5):
-            edes_scraper._log_scrape_attempt(ok=True, day_blocks_found=0, rows_found=0, error=None)
+            edes_scraper._log_scrape_attempt(ok=True, day_blocks_found=0, rows_found=0, error=None,
+                                               confirmed_empty=True)
         health = edes_scraper.get_scraper_health()
         self.assertFalse(health["looks_broken"])
+
+    def test_sin_encabezados_ni_confirmacion_se_marca_rota(self):
+        # El caso nuevo (2026-12-19): ni un encabezado de día coincide (la
+        # página cambió el tag del <p><b>/<strong>) NI aparece la frase de
+        # "no hay nada programado" -- no puede ser un día real sin cortes,
+        # tiene que ser un cambio de formato que no reconocemos.
+        for _ in range(5):
+            edes_scraper._log_scrape_attempt(ok=True, day_blocks_found=0, rows_found=0, error=None,
+                                               confirmed_empty=False)
+        health = edes_scraper.get_scraper_health()
+        self.assertTrue(health["looks_broken"])
 
     def test_corridas_con_cortes_no_se_marcan_rotas(self):
         for _ in range(5):
@@ -360,6 +452,29 @@ class TestScraperHealth(unittest.TestCase):
         self.assertTrue(health["last_run_ok"])
         self.assertEqual(health["last_day_blocks_found"], 1)
         self.assertEqual(health["last_rows_found"], 1)
+        self.assertFalse(health["looks_broken"])
+
+    def test_run_detecta_la_frase_de_confirmacion_real(self):
+        # Texto real bajado el 2026-12-24 (recortado): la página confirma
+        # que no hay nada programado en vez de poner encabezados de día.
+        # Corre 3 veces seguidas (el mínimo para que looks_broken pueda
+        # prenderse) para probar de verdad que NO_OUTAGES_RE lo reconoce --
+        # con una sola corrida, looks_broken da False de cualquier forma.
+        html = """
+        <p>No se registran futuras interrupciones programadas.</p>
+        <p>Los trabajos pueden implicar la interrupción del servicio...</p>
+        """
+        orig_fetch = edes_scraper.fetch_html
+        edes_scraper.fetch_html = lambda: html
+        try:
+            for _ in range(3):
+                count = edes_scraper.run()
+        finally:
+            edes_scraper.fetch_html = orig_fetch
+        self.assertEqual(count, 0)
+        health = edes_scraper.get_scraper_health()
+        self.assertEqual(health["last_day_blocks_found"], 0)
+        self.assertEqual(health["last_rows_found"], 0)
         self.assertFalse(health["looks_broken"])
 
 

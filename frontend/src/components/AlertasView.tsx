@@ -213,9 +213,19 @@ export default function AlertasView() {
               {outages.map((o, i) => <EdesCard key={i} outage={o} />)}
             </div>
           )}
-          {edesScrapedAt && (
+          {/* edesScrapedAt es la última corrida que SÍ encontró cortes (la
+              tabla outages no guarda nada en una corrida vacía) -- no sirve
+              como "último chequeo" real, porque con 0 cortes programados
+              (caso normal, no un bug) queda pisado en la última vez que
+              hubo algo, aunque el scraper venga corriendo bien hace días.
+              health.last_run_ts sí se actualiza en cada corrida, vacía o
+              no, así que ese es el que dice si está realmente al día. */}
+          {edesHealth?.last_run_ts && (
             <div className="alert-label" style={{ marginTop: 8 }}>
-              Último chequeo: {new Date(edesScrapedAt * 1000).toLocaleString("es-AR")}
+              Último chequeo: {new Date(edesHealth.last_run_ts * 1000).toLocaleString("es-AR")}
+              {outages.length > 0 && edesScrapedAt && edesScrapedAt !== edesHealth.last_run_ts && (
+                <> · Estos cortes son de: {new Date(edesScrapedAt * 1000).toLocaleString("es-AR")}</>
+              )}
             </div>
           )}
           <div className="source-attribution">

@@ -106,6 +106,16 @@ class TestNormalizeNodeId(unittest.TestCase):
     def test_quita_espacios(self):
         self.assertEqual(sf.normalize_node_id("  !abc123  "), "!abc123")
 
+    def test_saca_arroba_insertada_por_autocompletar_de_contacto(self):
+        """Visto en el uso real (2026-12-22/23): algunos clientes de
+        Meshtastic insertan "@!abcd..." al autocompletar un contacto en
+        vez de "!abcd...". Sin esto, quedaba "!@!abcd..." -- un ID que
+        nunca matchea ningún nodo real."""
+        self.assertEqual(sf.normalize_node_id("@!abc123"), "!abc123")
+
+    def test_arroba_sin_signo_de_exclamacion(self):
+        self.assertEqual(sf.normalize_node_id("@abc123"), "!abc123")
+
 
 class TestIsOnline(unittest.TestCase):
     def test_sin_nodes_dict(self):

@@ -63,6 +63,7 @@ _install_fake_meshtastic()
 
 import bbs_system  # noqa: E402  (después de instalar los stubs de arriba)
 import weather_alert_service  # noqa: E402
+import store_forward  # noqa: E402
 
 
 ALERTS_FIXTURE = [
@@ -127,6 +128,43 @@ class BuildSmnMessagesByPartidoTests(unittest.TestCase):
             mock_dt.now.return_value.hour = 18
             messages = self.bbs.build_smn_messages_by_partido()
         self.assertIn("Reporte 18hs", messages[0])
+
+
+class DeliverPendingTests(unittest.TestCase):
+    """deliver_pending() entregaba mensajes diferidos (comando 'tell') sin
+    chequear store_forward.is_online() -- is_online() existía con sus
+    propios tests desde el principio, pero nunca se llamaba acá. Como
+    send_message no pide ACK, un mensaje a un nodo offline se marcaba
+    "entregado" en el primer intento y nunca se reintentaba cuando el
+    nodo volvía a aparecer. Encontrado 2026-12-23 investigando un reporte
+    de que 'tell' no estaba funcionando."""
+
+    def setUp(self):
+        self.bbs = object.__new__(bbs_system.BBSSystem)
+        self.bbs.interface = MagicMock()
+
+    def test_nodo_offline_no_se_marca_entregado_ni_consume_intentos(self):
+        with patch.object(store_forward, "pending", return_value=[(1, "!aaa", "!bbb", "hola", 0)]), \
+             patch.object(store_forward, "is_online", return_value=False) as mock_online, \
+             patch.object(store_forward, "inc_attempts") as mock_inc, \
+             patch.object(store_forward, "mark_delivered") as mock_delivered:
+            self.bbs.deliver_pending()
+
+        mock_online.assert_called_once_with(self.bbs.interface.interface, "!bbb")
+        mock_inc.assert_not_called()
+        mock_delivered.assert_not_called()
+        self.bbs.interface.send_message.assert_not_called()
+
+    def test_nodo_online_se_entrega_y_se_marca(self):
+        with patch.object(store_forward, "pending", return_value=[(1, "!aaa", "!bbb", "hola", 0)]), \
+             patch.object(store_forward, "is_online", return_value=True), \
+             patch.object(store_forward, "inc_attempts") as mock_inc, \
+             patch.object(store_forward, "mark_delivered") as mock_delivered:
+            self.bbs.deliver_pending()
+
+        mock_inc.assert_called_once_with(1)
+        mock_delivered.assert_called_once_with(1)
+        self.bbs.interface.send_message.assert_any_call("!bbb", "Mensaje diferido de 🔵 !aaa: hola")
 
 
 if __name__ == "__main__":

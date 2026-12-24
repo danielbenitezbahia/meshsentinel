@@ -83,6 +83,13 @@ def inc_attempts(msg_id: int):
 def normalize_node_id(node_id: str) -> str:
     # aseguramos formato "!abcd..."
     node_id = node_id.strip()
+    # Algunos clientes de Meshtastic (confirmado con al menos uno real,
+    # 2026-12-22/23) insertan "@!abcd..." al autocompletar un contacto en
+    # vez de solo "!abcd...". Sin sacar el "@" primero, el chequeo de abajo
+    # le agrega OTRO "!" (no empieza con "!", empieza con "@") y arma
+    # "!@!abcd..." -- un ID que no existe, que se queda encolado para
+    # siempre hasta agotar los reintentos en silencio.
+    node_id = node_id.lstrip("@")
     if not node_id.startswith("!"):
         node_id = "!" + node_id
     return node_id.lower()

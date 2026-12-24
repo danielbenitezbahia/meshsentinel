@@ -51,15 +51,17 @@ MESES_RE = "|".join(MESES)
 MES_A_NUM = {mes: i + 1 for i, mes in enumerate(MESES)}
 
 DAY_BLOCK_RE = re.compile(
-    rf"<p>\s*<b>\s*(?:{DIAS})\s+(\d{{1,2}})\s+de\s+({MESES_RE})\s*</b>\s*</p>\s*<ul>(.*?)</ul>",
+    rf"<p>\s*<(?:strong|b)>\s*(?:{DIAS})\s+(\d{{1,2}})\s+de\s+({MESES_RE})\s*</(?:strong|b)>\s*</p>\s*<ul>(.*?)</ul>",
     re.IGNORECASE | re.DOTALL,
 )
 LI_RE = re.compile(r"<li>(.*?)</li>", re.IGNORECASE | re.DOTALL)
 # La localidad vino siempre envuelta en <strong>, hasta que EDES cambió a
 # <b> sin aviso (encontrado 2026-11-02: la página dejó de dar resultados
 # de un día para el otro). Se acepta cualquiera de las dos para no romper
-# de nuevo si vuelven a alternar.
-LOCALITY_RE = re.compile(r"<(strong|b|em)>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
+# de nuevo si vuelven a alternar. El tag del encabezado del día (arriba)
+# tuvo el mismo problema al revés: cambió de <b> a <strong> (encontrado
+# 2026-12-19) -- ahora DAY_BLOCK_RE también acepta cualquiera de los dos.
+LOCALITY_TAG_RE = re.compile(r"<(strong|b|em)>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
 TAG_RE = re.compile(r"<[^>]+>")
 # La frase despues del horario solía ser siempre "afecta al cuadrante
 # comprendido por las calles: X" -- ahora puede ser "afecta a la zona de
@@ -72,8 +74,12 @@ TAG_RE = re.compile(r"<[^>]+>")
 # "de 8:30 a 13:30hs") -- encontrado 2026-11-06, la página dejó de dar
 # resultados de un día para el otro (0 filas extraídas) aunque
 # DAY_BLOCK_RE/LOCALITY_RE seguían matcheando bien, era solo esto.
+#
+# El "de" inicial era siempre literal hasta que el PRIMER horario de un
+# día (no los siguientes) empezó a venir sin él ("– 8 a 12:30hs" en vez
+# de "– de 8 a 12:30hs") -- encontrado 2026-12-19. Ahora es opcional.
 SEGMENT_RE = re.compile(
-    r"de\s+(\d{1,2})(?::(\d{2}))?\s+a\s+(\d{1,2})(?::(\d{2}))?\s*hs\.?,?\s*(.*)$",
+    r"(?:de\s+)?(\d{1,2})(?::(\d{2}))?\s+a\s+(\d{1,2})(?::(\d{2}))?\s*hs\.?,?\s*(.*)$",
     re.IGNORECASE,
 )
 AFECTA_PREFIX_RE = re.compile(
@@ -83,6 +89,46 @@ AFECTA_PREFIX_RE = re.compile(
     r"|a\s+la\s+localidad\s+de)\s*:?\s*",
     re.IGNORECASE,
 )
+# Frase que la página muestra en vez de los bloques de día cuando
+# genuinamente no hay nada programado (confirmado 2026-12-24) -- a
+# diferencia de day_blocks_found==0, que también da cuando la página
+# cambió de formato y DAY_BLOCK_RE dejó de matchear (como el 2026-12-19).
+# Encontrar esta frase es la única forma real de distinguir "no hay nada"
+# de "se rompió el scraper" cuando no hay ningún encabezado de día.
+NO_OUTAGES_RE = re.compile(
+    r"no\s+se\s+registran\s+futuras\s+interrupciones\s+programadas",
+    re.IGNORECASE,
+)
+
+
+def _extract_locality(li_content: str):
+    """Extrae el nombre de localidad al principio del <li>. Normalmente es
+    un solo tag (<strong>BAHIA BLANCA</strong>), pero a veces viene
+    partido en varios tags consecutivos separados solo por un espacio
+    (<strong>BAHIA</strong> <strong>BLANCA</strong>) -- encontrado
+    2026-12-19. Junta todos los tags consecutivos del principio del li en
+    un solo nombre, hasta el primer <br> u otro contenido.
+
+    Devuelve (locality, offset_despues_de_la_localidad) o (None, 0) si no
+    arranca con un tag de localidad."""
+    pos = 0
+    parts = []
+    while True:
+        m = LOCALITY_TAG_RE.match(li_content, pos)
+        if not m:
+            break
+        parts.append(_clean(m.group(2)))
+        after_tag = m.end()
+        ws = re.match(r"[ \t]*", li_content[after_tag:])
+        next_pos = after_tag + ws.end()
+        if LOCALITY_TAG_RE.match(li_content, next_pos):
+            pos = next_pos
+        else:
+            pos = after_tag
+            break
+    if not parts:
+        return None, 0
+    return " ".join(parts), pos
 
 
 def _extract_streets(remainder: str) -> str:
@@ -143,14 +189,11 @@ def parse(raw_html: str, reference: Optional[date] = None) -> List[Dict]:
 
         for li_match in LI_RE.finditer(ul_content):
             li_content = li_match.group(1)
-            locality_match = LOCALITY_RE.search(li_content)
-            if not locality_match:
-                continue
-            locality = _clean(locality_match.group(2))
+            locality, locality_end = _extract_locality(li_content)
             if not locality:
                 continue
 
-            remainder = li_content[locality_match.end():]
+            remainder = li_content[locality_end:]
             for piece in re.split(r"<br\s*/?>", remainder, flags=re.IGNORECASE):
                 piece_text = _clean(piece)
                 if not piece_text:
@@ -201,15 +244,22 @@ def init_db():
       error            TEXT
     )
     """)
+    for col, typedef in [("confirmed_empty", "INTEGER NOT NULL DEFAULT 0")]:
+        try:
+            con.execute(f"ALTER TABLE scrape_log ADD COLUMN {col} {typedef}")
+        except Exception:
+            pass  # ya existe
     con.commit()
     con.close()
 
 
-def _log_scrape_attempt(ok: bool, day_blocks_found: int, rows_found: int, error: Optional[str]) -> None:
+def _log_scrape_attempt(ok: bool, day_blocks_found: int, rows_found: int, error: Optional[str],
+                         confirmed_empty: bool = False) -> None:
     con = sqlite3.connect(DB_PATH)
     con.execute(
-        "INSERT INTO scrape_log (ts, ok, day_blocks_found, rows_found, error) VALUES (?,?,?,?,?)",
-        (int(time.time()), int(ok), day_blocks_found, rows_found, error),
+        "INSERT INTO scrape_log (ts, ok, day_blocks_found, rows_found, error, confirmed_empty) "
+        "VALUES (?,?,?,?,?,?)",
+        (int(time.time()), int(ok), day_blocks_found, rows_found, error, int(confirmed_empty)),
     )
     con.commit()
     con.close()
@@ -217,16 +267,18 @@ def _log_scrape_attempt(ok: bool, day_blocks_found: int, rows_found: int, error:
 
 def get_scraper_health() -> Dict:
     """Diagnóstico sin tener que mirar journalctl a mano. 'looks_broken'
-    se prende cuando, en las últimas corridas, la página siguió
-    publicando encabezados de día (DAY_BLOCK_RE matcheó) pero no se pudo
-    extraer ningún corte de adentro -- la señal fuerte de que cambió el
-    formato interno, a diferencia de un día real sin nada programado
-    (ahí la página ni pone el encabezado, day_blocks_found da 0)."""
+    se prende cuando, en las últimas corridas, no se pudo extraer ningún
+    corte Y la página tampoco confirmó explícitamente que no hay nada
+    programado (ver NO_OUTAGES_RE) -- cubre tanto "encontró encabezados
+    de día pero no pudo sacar nada de adentro" (cambió el <li>) como
+    "ni siquiera encontró un encabezado de día" (cambió el <p><b>, como
+    el 2026-12-19), sin confundir ninguno de los dos con un día real sin
+    nada programado (ahí la página sí trae la frase de confirmación)."""
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
     last = con.execute("SELECT * FROM scrape_log ORDER BY ts DESC LIMIT 1").fetchone()
     recent = con.execute(
-        "SELECT day_blocks_found, rows_found FROM scrape_log ORDER BY ts DESC LIMIT 5"
+        "SELECT day_blocks_found, rows_found, confirmed_empty FROM scrape_log ORDER BY ts DESC LIMIT 5"
     ).fetchall()
     con.close()
 
@@ -237,7 +289,7 @@ def get_scraper_health() -> Dict:
         }
 
     looks_broken = len(recent) >= 3 and all(
-        r["day_blocks_found"] > 0 and r["rows_found"] == 0 for r in recent
+        r["rows_found"] == 0 and not r["confirmed_empty"] for r in recent
     )
     return {
         "last_run_ts": last["ts"],
@@ -283,10 +335,23 @@ def get_latest_scrape_ts() -> Optional[int]:
 
 
 def get_latest_outages() -> List[Dict]:
-    """Las filas de la corrida mas reciente (para que lo use, mas
-    adelante, lo que sea que se decida para publicarlo)."""
+    """Las filas de la corrida mas reciente. Si la corrida mas reciente de
+    TODAS (confirmada o no, ver scrape_log) dice explicitamente que no hay
+    nada programado, devuelve vacio aunque la tabla outages todavia tenga
+    filas de una corrida vieja -- store_scrape() no inserta nada en una
+    corrida vacia, asi que esas filas viejas quedarian como "la mas
+    reciente" para siempre, mostrando cortes que la propia pagina de EDES
+    ya confirmo que no estan mas vigentes (encontrado 2026-12-24)."""
     con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
     cur = con.cursor()
+    last_log = cur.execute(
+        "SELECT confirmed_empty FROM scrape_log ORDER BY ts DESC LIMIT 1"
+    ).fetchone()
+    if last_log is not None and last_log["confirmed_empty"]:
+        con.close()
+        return []
+
     cur.execute("SELECT MAX(scraped_at) FROM outages")
     latest = cur.fetchone()[0]
     if latest is None:
@@ -318,6 +383,7 @@ def run() -> int:
     try:
         html_text = fetch_html()
         day_blocks_found = len(DAY_BLOCK_RE.findall(html_text))
+        confirmed_empty = bool(NO_OUTAGES_RE.search(html_text))
         rows = parse(html_text)
     except Exception as exc:
         logger.exception("EDES scraper: fetch/parse falló")
@@ -332,11 +398,20 @@ def run() -> int:
             "contra LOCALITY_RE/SEGMENT_RE en edes_scraper.py.",
             day_blocks_found,
         )
+    elif not rows and not confirmed_empty:
+        logger.error(
+            "EDES scraper: 0 cortes y la página tampoco confirmó que no hay "
+            "nada programado (no apareció la frase de NO_OUTAGES_RE) -- "
+            "probablemente cambió el formato del <p><b>/<strong> del "
+            "encabezado de día otra vez. Bajar la página a mano y comparar "
+            "contra DAY_BLOCK_RE en edes_scraper.py."
+        )
     elif not rows:
-        logger.info("EDES scraper: sin cortes programados (página sin encabezados de día).")
+        logger.info("EDES scraper: sin cortes programados (la página lo confirma explícitamente).")
 
     store_scrape(rows)
-    _log_scrape_attempt(ok=True, day_blocks_found=day_blocks_found, rows_found=len(rows), error=None)
+    _log_scrape_attempt(ok=True, day_blocks_found=day_blocks_found, rows_found=len(rows),
+                         error=None, confirmed_empty=confirmed_empty)
     logger.info(
         "EDES scraper: %d corte(s) guardado(s), %d encabezado(s) de día en la página.",
         len(rows), day_blocks_found,
